@@ -1,6 +1,6 @@
 import { AuthError } from '../functions/src/auth-handlers.js'
 
-const actions = new Set(['startEmailAuth', 'startGoogleEmailAuth', 'resendEmailAuthCode', 'verifyEmailAuthCode'])
+const actions = new Set(['startEmailAuth', 'startGoogleEmailAuth', 'resendEmailAuthCode', 'verifyEmailAuthCode', 'requestPasswordReset', 'endSession'])
 const statusCodes = {
   'invalid-argument': 400, unauthenticated: 401, 'permission-denied': 403,
   'failed-precondition': 409, 'resource-exhausted': 429, unavailable: 503,
@@ -34,18 +34,22 @@ export function createAuthHttpHandler(getRuntime) {
       return response.status(403).json({ error: { message: 'Open SkillSwap to continue signing in.' } })
     }
     const contentType = request.headers['content-type']
-    if (typeof contentType !== 'string' || !contentType.toLowerCase().startsWith('application/json')) {
+    if (typeof contentType !== 'string' || contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return response.status(415).json({ error: { message: 'Use JSON.' } })
     }
     const body = request.body
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Buffer.byteLength(JSON.stringify(body)) > 4096) {
+    const bodyLimit = action === 'startGoogleEmailAuth' ? 10000 : 4096
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Buffer.byteLength(JSON.stringify(body)) > bodyLimit) {
       return response.status(400).json({ error: { message: 'Invalid sign-in request.' } })
     }
     try {
       const { handlers } = getRuntime()
       const forwarded = process.env.VERCEL === '1' ? request.headers['x-forwarded-for'] : null
       const ip = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : request.socket?.remoteAddress
-      const result = await handlers[action]({ data: body, rawRequest: { ip: ip || 'unknown', socket: {} } })
+      const result = await handlers[action]({
+        data: body, rawRequest: { ip: ip || 'unknown', socket: {} },
+        appCheckToken: request.headers['x-firebase-appcheck'], authorization: request.headers.authorization,
+      })
       return response.status(200).json({ data: result })
     } catch (error) {
       const known = error instanceof AuthError

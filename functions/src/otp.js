@@ -18,12 +18,12 @@ export function createCode(secret, challengeId) {
 
 export const createChallengeId = () => randomBytes(32).toString('base64url')
 
-export function verifyChallenge(record, id, code, secret, now) {
+export function verifyChallenge(record, id, code, secret, now, viaLink = false) {
   if (!record || record.consumed || !record.emailSent || record.expiresAt <= now || record.attempts >= MAX_ATTEMPTS) {
     return { accepted: false, updates: null }
   }
-  const actual = Buffer.from(digest(secret, `code:${id}:${code}`), 'hex')
-  const expected = Buffer.from(record.codeHash, 'hex')
+  const actual = Buffer.from(digest(secret, `${viaLink ? 'link' : 'code'}:${id}:${code}`), 'hex')
+  const expected = Buffer.from((viaLink ? record.linkHash : record.codeHash) ?? '', 'hex')
   const matches = actual.length === expected.length && timingSafeEqual(actual, expected)
   return { accepted: matches, updates: { attempts: record.attempts + 1, consumed: matches } }
 }
@@ -38,12 +38,17 @@ export function nextRateLimit(record, limit, now, windowMs = 15 * 60 * 1000) {
   return current.count >= limit ? null : { count: current.count + 1, resetAt: current.resetAt }
 }
 
+export function normalizeEmail(value) {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null
+}
+
 export function validateStart(data) {
   if (!data || !['login', 'register'].includes(data.purpose)) return null
-  const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : ''
+  const email = normalizeEmail(data.email)
   const password = typeof data.password === 'string' ? data.password : ''
   const name = typeof data.name === 'string' ? data.name.trim() : ''
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length > 128 || !password.length) return null
+  if (!email || password.length > 128 || !password.length) return null
   if (data.purpose === 'register' && (password.length < 12 || name.length < 2 || name.length > 80)) return null
   return { purpose: data.purpose, email, password, name }
 }

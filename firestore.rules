@@ -12,7 +12,13 @@ service cloud.firestore {
         && request.auth.token.firebase.sign_in_provider == 'custom'
         && 'email_otp' in request.auth.token
         && request.auth.token.email_otp == true
-        && freshSession(request.auth.token.otp_verified_at);
+        && freshSession(request.auth.token.otp_verified_at)
+        && request.auth.token.session_id is string
+        && request.auth.token.session_id.matches('^[A-Za-z0-9_-]{43}$')
+        && get(/databases/$(database)/documents/authSessions/$(request.auth.token.session_id)).data.uid == request.auth.uid;
+    }
+    match /authSessions/{id} {
+      allow get: if request.auth != null && request.auth.token.session_id == id;
     }
     function isSelf(id) { return signedIn() && request.auth.uid == id; }
     match /sessionBookings/{sessionId} {
@@ -35,7 +41,7 @@ service cloud.firestore {
     }
     match /users/{userId} {
       allow read: if signedIn();
-      allow create: if isSelf(userId) && request.resource.data.id == userId && request.resource.data.ratingAverage == 0 && request.resource.data.xp == 0;
+      allow create: if false;
       allow update: if isSelf(userId) && protectedStatsUnchanged() && request.resource.data.id == resource.data.id && request.resource.data.email == resource.data.email;
       allow delete: if false;
     }
@@ -76,8 +82,10 @@ service cloud.firestore {
       allow update, delete: if false;
     }
     match /conversations/{conversationId} {
-      allow read, update: if participant(resource.data);
-      allow create: if signedIn() && request.auth.uid in request.resource.data.participantIds && request.resource.data.participantIds.size() == 2;
+      allow read: if participant(resource.data);
+      allow update: if participant(resource.data) && request.resource.data.participantIds == resource.data.participantIds;
+      allow create: if signedIn() && request.auth.uid in request.resource.data.participantIds
+        && request.resource.data.participantIds.size() == 2 && request.resource.data.participantIds.toSet().size() == 2;
       match /messages/{messageId} {
         allow read: if participant(get(/databases/$(database)/documents/conversations/$(conversationId)).data);
         allow create: if participant(get(/databases/$(database)/documents/conversations/$(conversationId)).data) && request.resource.data.senderId == request.auth.uid && request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000;

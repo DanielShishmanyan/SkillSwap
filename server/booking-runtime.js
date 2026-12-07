@@ -12,6 +12,6 @@ export function getBookingRuntime() {
     clientId: process.env.GOOGLE_CALENDAR_CLIENT_ID, clientSecret: process.env.GOOGLE_CALENDAR_CLIENT_SECRET,
   })
   const mailer = createBookingMailer({ db, secret: encryptionSecret, apiKey: process.env.RESEND_API_KEY, from: process.env.AUTH_EMAIL_FROM })
-  runtime = { adminAuth, google, bookings: createBookings({ db, adminAuth, google, mailer }) }
+  runtime = { db, adminAuth, google, bookings: createBookings({ db, adminAuth, google, mailer }) }
   return runtime
 }

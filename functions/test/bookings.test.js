@@ -122,7 +122,11 @@ test('Google OAuth binds one-time state to the browser and encrypts refresh cred
     return new Response(JSON.stringify({ id: 'event', hangoutLink: 'https://meet.google.com/abc-defg-hij', htmlLink: 'https://calendar.google.com/event' }), { status: 200 })
   }
   const google = createGoogleCalendar({ db, clientId, clientSecret: 'private-client-secret', secret: 'a-private-encryption-secret-long-enough', fetcher })
-  const start = await google.start(uid, 'alice@example.com')
+  const sessionId = 'c'.repeat(43)
+  const { Timestamp } = await import('firebase-admin/firestore')
+  const session = db.collection('authSessions').doc(sessionId)
+  await session.set({ uid, expiresAt: Timestamp.fromMillis(Date.now() + 60_000) })
+  const start = await google.start(uid, 'alice@example.com', sessionId)
   const state = new URL(start.url).searchParams.get('state')
   assert.equal(new URL(start.url).searchParams.get('code_challenge_method'), 'S256')
   await assert.rejects(google.callback({ state, code: 'fixture-code' }, 'wrong-cookie'))
@@ -139,6 +143,9 @@ test('Google OAuth binds one-time state to the browser and encrypts refresh cred
   assert.equal(event.id, 'ss' + booking.id + 'r2')
   assert.ok(sent.url.includes('sendUpdates=all'))
   assert.equal(event.attendees.length, 2)
+  const pending = await google.start(uid, 'alice@example.com', sessionId)
+  await session.delete()
+  await assert.rejects(google.callback({ state: new URL(pending.url).searchParams.get('state'), code: 'fixture-code' }, pending.cookie), { code: 'permission-denied' })
 })
 
 test('notification retries skip recipients already sent and use stable Resend idempotency keys', async () => {

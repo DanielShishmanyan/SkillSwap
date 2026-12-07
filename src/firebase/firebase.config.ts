@@ -22,7 +22,9 @@ if (import.meta.env.DEV && import.meta.env.VITE_FIREBASE_APPCHECK_DEBUG === 'tru
   const debugGlobal = self as typeof self & { FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean }
   debugGlobal.FIREBASE_APPCHECK_DEBUG_TOKEN = true
 }
-if (firebaseApp && appCheckKey) initializeAppCheck(firebaseApp, { provider: new ReCaptchaV3Provider(appCheckKey), isTokenAutoRefreshEnabled: true })
+export const appCheck = firebaseApp && appCheckKey
+  ? initializeAppCheck(firebaseApp, { provider: new ReCaptchaV3Provider(appCheckKey), isTokenAutoRefreshEnabled: true })
+  : null
 export const isDemoAuthEnabled = import.meta.env.DEV && !isFirebaseConfigured && import.meta.env.VITE_ENABLE_DEMO_AUTH === 'true'
 export const auth = firebaseApp ? getAuth(firebaseApp) : null
 export const db = firebaseApp ? getFirestore(firebaseApp) : null

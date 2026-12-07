@@ -10,13 +10,14 @@ const resendKey = defineSecret('RESEND_API_KEY')
 const otpSecret = defineSecret('OTP_HMAC_KEY')
 const firebaseWebKey = defineString('FIREBASE_WEB_API_KEY')
 const emailFrom = defineString('AUTH_EMAIL_FROM')
+const appUrl = defineString('APP_URL', { default: 'https://www.skillswap.vip' })
 const options = { region: 'europe-west1', enforceAppCheck: true, secrets: [resendKey, otpSecret], maxInstances: 10, timeoutSeconds: 60 }
 
 function callable(action) {
   return onCall(options, async request => {
     const handlers = createAuthHandlers({
       db: getFirestore(), adminAuth: getAuth(), otpSecret: otpSecret.value(),
-      resendKey: resendKey.value(), firebaseWebKey: firebaseWebKey.value(), emailFrom: emailFrom.value(),
+      resendKey: resendKey.value(), firebaseWebKey: firebaseWebKey.value(), emailFrom: emailFrom.value(), appUrl: appUrl.value() || undefined,
     })
     try {
       return await handlers[action](request)
@@ -31,3 +32,5 @@ export const startEmailAuth = callable('startEmailAuth')
 export const startGoogleEmailAuth = callable('startGoogleEmailAuth')
 export const resendEmailAuthCode = callable('resendEmailAuthCode')
 export const verifyEmailAuthCode = callable('verifyEmailAuthCode')
+export const requestPasswordReset = callable('requestPasswordReset')
+export const endSession = callable('endSession')

@@ -1,6 +1,7 @@
 import { ArrowRightLeft, CalendarDays, ChevronDown, ChevronRight, Compass, Home, LogOut, Menu, MessageCircle, Sparkles, User, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
+import { toast } from 'sonner'
 import { useAppStore } from '../../app/app-store.context'
 import { useAuth } from '../../features/auth/AuthProvider'
 import { Avatar } from '../ui/Avatar'
@@ -116,7 +117,7 @@ export function Navbar() {
               <div id="site-account-panel" className="site-account-panel">
                 <div className="site-account-summary"><p>{name}</p><span>Level {currentUser.level} · Keep growing</span></div>
                 <NavLink to="/profile" className="site-panel-link" onClick={close}><User size={17} />My profile<ChevronRight size={14} className="site-profile-accent" /></NavLink>
-                <button type="button" className="site-panel-link site-logout" onClick={() => { close(); void logout() }}><LogOut size={17} />Log out</button>
+                <button type="button" className="site-panel-link site-logout" onClick={() => { close(); void logout().catch(() => toast.error('Could not sign out. Please try again.')) }}><LogOut size={17} />Log out</button>
               </div>
             )}
           </div>

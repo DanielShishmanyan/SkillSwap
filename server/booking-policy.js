@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { AuthError } from '../functions/src/auth-handlers.js'
+import { isActiveSession, isVerifiedSession, sessionRef } from '../functions/src/session.js'
 
 export const APP_ORIGIN = new URL(process.env.APP_URL || 'https://www.skillswap.vip').origin
 export const sessionUrl = id => `${APP_ORIGIN}/session/${id}`
@@ -27,11 +28,15 @@ export function requireParticipant(booking, uid) {
 }
 
 export function requireVerifiedSession(identity, now = Date.now()) {
-  const verifiedAt = identity.otp_verified_at
-  if (identity.firebase?.sign_in_provider !== 'custom' || identity.email_otp !== true || identity.email_verified !== true
-      || !Number.isInteger(verifiedAt) || verifiedAt * 1000 > now || now >= (verifiedAt + 43200) * 1000) {
+  if (!isVerifiedSession(identity, now)) {
     throw new AuthError('unauthenticated', 'Sign in and verify your email to continue.')
   }
+}
+
+export async function requireActiveSession(db, identity) {
+  requireVerifiedSession(identity)
+  const record = (await sessionRef(db, identity.session_id).get()).data()
+  if (!isActiveSession(record, identity.uid)) throw new AuthError('unauthenticated', 'Sign in again to continue.')
 }
 
 export function reminderDue(booking, now = Date.now()) {

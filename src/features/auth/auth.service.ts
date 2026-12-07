@@ -1,17 +1,18 @@
 import { getApps, initializeApp } from 'firebase/app'
+import { getToken } from 'firebase/app-check'
 import { browserSessionPersistence, getAuth, GoogleAuthProvider, inMemoryPersistence, setPersistence, signInWithCustomToken, signInWithPopup, signOut } from 'firebase/auth'
-import { auth, firebaseApp } from '../../firebase/firebase.config'
+import { appCheck, auth, firebaseApp } from '../../firebase/firebase.config'
 
 export interface AuthChallenge { challengeId: string; expiresAt: number; resendAfter: number }
 const requireAuth = () => {
   if (!auth || !firebaseApp) throw new Error('Secure sign-in is not configured yet.')
   return auth
 }
-const call = async <T>(name: string, data: unknown): Promise<T> => {
+const call = async <T>(name: string, data: unknown, headers?: Record<string, string>): Promise<T> => {
   requireAuth()
   const response = await fetch(`/api/auth/${name}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     credentials: 'same-origin',
     body: JSON.stringify(data),
   })
@@ -23,6 +24,14 @@ const call = async <T>(name: string, data: unknown): Promise<T> => {
   }
   return result.data as T
 }
+
+async function completeVerification(proof: { challengeId: string; code?: string; linkToken?: string }) {
+  const { customToken } = await call<{ customToken: string }>('verifyEmailAuthCode', proof)
+  const firebaseAuth = requireAuth()
+  await setPersistence(firebaseAuth, browserSessionPersistence)
+  return signInWithCustomToken(firebaseAuth, customToken)
+}
+
 export const authService = {
   async loginWithGoogle() {
     requireAuth()
@@ -42,13 +51,21 @@ export const authService = {
     }
   },
   login(email: string, password: string) { return call<AuthChallenge>('startEmailAuth', { purpose: 'login', email, password }) },
-  register(name: string, email: string, password: string) { return call<AuthChallenge>('startEmailAuth', { purpose: 'register', name, email, password }) },
-  resend(challengeId: string) { return call<AuthChallenge>('resendEmailAuthCode', { challengeId }) },
-  async verify(challengeId: string, code: string) {
-    const { customToken } = await call<{ customToken: string }>('verifyEmailAuthCode', { challengeId, code })
-    const firebaseAuth = requireAuth()
-    await setPersistence(firebaseAuth, browserSessionPersistence)
-    return signInWithCustomToken(firebaseAuth, customToken)
+  async register(name: string, email: string, password: string) {
+    if (!appCheck) throw new Error('Registration security is temporarily unavailable.')
+    const { token } = await getToken(appCheck).catch(() => { throw new Error('Security verification failed. Reload the page and try again.') })
+    return call<AuthChallenge>('startEmailAuth', { purpose: 'register', name, email, password }, { 'X-Firebase-AppCheck': token })
   },
-  logout() { return signOut(requireAuth()) },
+  resend(challengeId: string) { return call<AuthChallenge>('resendEmailAuthCode', { challengeId }) },
+  verify(challengeId: string, code: string) { return completeVerification({ challengeId, code }) },
+  verifyLink(challengeId: string, linkToken: string) { return completeVerification({ challengeId, linkToken }) },
+  requestPasswordReset(email: string) { return call<{ accepted: boolean }>('requestPasswordReset', { email }) },
+  async logout() {
+    const firebaseAuth = requireAuth()
+    if (firebaseAuth.currentUser) {
+      const token = await firebaseAuth.currentUser.getIdToken()
+      await call('endSession', {}, { Authorization: `Bearer ${token}` })
+    }
+    await signOut(firebaseAuth)
+  },
 }

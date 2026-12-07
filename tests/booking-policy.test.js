@@ -18,7 +18,7 @@ test('scheduling validates real future dates, supported durations, and time zone
 })
 
 test('only code-verified unexpired custom sessions can manage bookings', () => {
-  const identity = { firebase: { sign_in_provider: 'custom' }, email_otp: true, email_verified: true, otp_verified_at: Math.floor(now / 1000) }
+  const identity = { firebase: { sign_in_provider: 'custom' }, email_otp: true, email_verified: true, otp_verified_at: Math.floor(now / 1000), session_id: 'a'.repeat(43) }
   assert.doesNotThrow(() => requireVerifiedSession(identity, now))
   for (const change of [{ firebase: { sign_in_provider: 'google.com' } }, { email_otp: false }, { otp_verified_at: Math.floor(now / 1000) - 43201 }]) {
     assert.throws(() => requireVerifiedSession({ ...identity, ...change }, now))

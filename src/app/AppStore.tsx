@@ -69,14 +69,21 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     );
     return [...demoUsers, ...profiles];
   });
-  const [swaps, setSwaps] = useState(demoSwaps);
-  const [lessons, setLessons] = useState(demoLessons);
+  const uid = authenticatedUser?.id;
+  const [swaps, setSwaps] = useState(() =>
+    demoSwaps.filter((swap) => swap.requesterId === uid || swap.receiverId === uid),
+  );
+  const [lessons, setLessons] = useState(() =>
+    demoLessons.filter((lesson) => lesson.teacherId === uid || lesson.studentId === uid),
+  );
+  const belongsToAccount = (conversation: Conversation) =>
+    Boolean(uid && conversation.participantIds.includes(uid));
   const [allConversations, setAllConversations] = useState(() => [
     ...demoConversations,
     ...readConversations().filter(
       (stored) => !demoConversations.some((demo) => demo.id === stored.id),
     ),
-  ]);
+  ].filter(belongsToAccount));
   const currentUser = authenticatedUser
     ? (users.find((profile) => profile.id === authenticatedUser.id) ??
       createBlankProfile(authenticatedUser))
@@ -85,16 +92,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         name: "SkillSwap member",
         email: "",
       });
-  const conversations = allConversations.filter((conversation) =>
-    conversation.participantIds.includes(currentUser.id),
-  );
   const persistConversations = (items: Conversation[]) =>
     localStorage.setItem(
       CONVERSATIONS_KEY,
       JSON.stringify(
-        items.filter(
-          (item) => !demoConversations.some((demo) => demo.id === item.id),
-        ),
+        [
+          ...readConversations().filter((item) => !belongsToAccount(item)),
+          ...items.filter((item) => !demoConversations.some((demo) => demo.id === item.id)),
+        ],
       ),
     );
   const updateProfile = (update: Partial<UserProfile>) =>
@@ -343,7 +348,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     users,
     swaps,
     lessons,
-    conversations,
+    conversations: allConversations,
     updateProfile,
     updateSkills,
     createSwap,

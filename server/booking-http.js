@@ -1,5 +1,5 @@
 import { AuthError } from '../functions/src/auth-handlers.js'
-import { APP_ORIGIN, requireVerifiedSession, secretMatches } from './booking-policy.js'
+import { APP_ORIGIN, requireActiveSession, secretMatches } from './booking-policy.js'
 
 const statuses = { 'invalid-argument': 400, unauthenticated: 401, 'permission-denied': 403, 'failed-precondition': 409, 'resource-exhausted': 429, unavailable: 503 }
 
@@ -44,10 +44,10 @@ export function createBookingHttp(getRuntime, area) {
       let identity
       try { identity = await runtime.adminAuth.verifyIdToken(bearer.slice(7), true) }
       catch { throw new AuthError('unauthenticated', 'Sign in to continue.') }
-      requireVerifiedSession(identity)
+      await requireActiveSession(runtime.db, identity)
       if (area === 'calendar') {
         if (action === 'status') return response.status(200).json({ data: await runtime.google.status(identity.uid) })
-        const result = await runtime.google.start(identity.uid, identity.email)
+        const result = await runtime.google.start(identity.uid, identity.email, identity.session_id)
         response.setHeader('Set-Cookie', result.cookie)
         return response.status(200).json({ data: { url: result.url } })
       }

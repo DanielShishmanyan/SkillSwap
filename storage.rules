@@ -12,7 +12,10 @@ service firebase.storage {
         && request.auth.token.firebase.sign_in_provider == 'custom'
         && 'email_otp' in request.auth.token
         && request.auth.token.email_otp == true
-        && freshSession(request.auth.token.otp_verified_at);
+        && freshSession(request.auth.token.otp_verified_at)
+        && request.auth.token.session_id is string
+        && request.auth.token.session_id.matches('^[A-Za-z0-9_-]{43}$')
+        && firestore.get(/databases/(default)/documents/authSessions/$(request.auth.token.session_id)).data.uid == request.auth.uid;
     }
     match /avatars/{userId}/{fileName} {
       allow read: if true;

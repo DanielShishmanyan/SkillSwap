@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { AuthError } from '../functions/src/auth-handlers.js'
+import { isActiveSession, sessionRef } from '../functions/src/session.js'
 import { APP_ORIGIN, sessionUrl } from './booking-policy.js'
 
 const SCOPE = 'https://www.googleapis.com/auth/calendar.events.owned'
@@ -63,11 +64,11 @@ export function createGoogleCalendar({ db, secret, clientId, clientSecret, fetch
       const linked = (await connection(uid).get()).data()
       return { configured, connected: configured && Boolean(linked?.refreshToken), email: linked?.email || null }
     },
-    async start(uid, email) {
+    async start(uid, email, sessionId) {
       requireConfiguration()
       const state = randomBytes(32).toString('base64url')
       const verifier = randomBytes(48).toString('base64url')
-      await stateReference(state).create({ uid, email, verifier, expiresAt: Date.now() + 10 * 60_000, consumed: false })
+      await stateReference(state).create({ uid, email, sessionId, verifier, expiresAt: Date.now() + 10 * 60_000, consumed: false })
       const params = new URLSearchParams({
         client_id: clientId, redirect_uri: CALLBACK, response_type: 'code', access_type: 'offline',
         prompt: 'consent', scope: `openid email ${SCOPE}`, state, login_hint: email,
@@ -85,7 +86,9 @@ export function createGoogleCalendar({ db, secret, clientId, clientSecret, fetch
       const ref = stateReference(state)
       const request = await db.runTransaction(async transaction => {
         const record = (await transaction.get(ref)).data()
-        if (!record || record.consumed || record.expiresAt <= Date.now()) throw new AuthError('permission-denied', 'The calendar connection expired.')
+        if (!record?.sessionId || record.consumed || record.expiresAt <= Date.now()) throw new AuthError('permission-denied', 'The calendar connection expired.')
+        const session = await transaction.get(sessionRef(db, record.sessionId))
+        if (!isActiveSession(session.data(), record.uid)) throw new AuthError('permission-denied', 'Sign in again before connecting Google Calendar.')
         transaction.update(ref, { consumed: true })
         return record
       })
@@ -104,7 +107,11 @@ export function createGoogleCalendar({ db, secret, clientId, clientSecret, fetch
         ? cipher.encrypt(tokens.refresh_token, request.uid)
         : oldConnection?.refreshToken
       if (!refreshToken) throw new AuthError('failed-precondition', 'Reconnect Google Calendar and grant offline access.')
-      await connection(request.uid).set({ refreshToken, email: googleUser.email, connectedAt: new Date().toISOString() })
+      await db.runTransaction(async transaction => {
+        const session = await transaction.get(sessionRef(db, request.sessionId))
+        if (!isActiveSession(session.data(), request.uid)) throw new AuthError('permission-denied', 'Sign in again before connecting Google Calendar.')
+        transaction.set(connection(request.uid), { refreshToken, email: googleUser.email, connectedAt: new Date().toISOString() })
+      })
       return { cookie: cookie('', 0), url: `${APP_ORIGIN}/session/new?calendar=connected` }
     },
     async createMeeting(booking) {

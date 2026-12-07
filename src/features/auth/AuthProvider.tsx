@@ -1,7 +1,8 @@
 /* eslint-disable react-refresh/only-export-components */
 import { onIdTokenChanged, signOut } from 'firebase/auth'
+import { doc, getDocFromServer } from 'firebase/firestore'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { auth, isDemoAuthEnabled } from '../../firebase/firebase.config'
+import { auth, db, isDemoAuthEnabled } from '../../firebase/firebase.config'
 import { authService, type AuthChallenge } from './auth.service'
 
 interface AuthIdentity { id: string; name: string; email: string }
@@ -29,8 +30,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Remove credentials from the retired browser-only account implementation.
     localStorage.removeItem('skillswap.accounts')
     localStorage.removeItem('skillswap.session')
-    if (!auth) return
+    if (!auth || !db) return
     const firebaseAuth = auth
+    const firestore = db
     let generation = 0
     let expiryTimer: ReturnType<typeof setTimeout> | undefined
     const unsubscribe = onIdTokenChanged(firebaseAuth, async firebaseUser => {
@@ -41,19 +43,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const token = await firebaseUser.getIdTokenResult()
         if (current !== generation) return
         const verifiedAt = token.claims.otp_verified_at
+        const sessionId = token.claims.session_id
         const hasVerifiedSession = token.signInProvider === 'custom' && token.claims.email_otp === true
         const now = Date.now()
         const expiresIn = typeof verifiedAt === 'number' && Number.isInteger(verifiedAt) && verifiedAt * 1000 <= now
           ? (verifiedAt + 12 * 60 * 60) * 1000 - now
           : 0
-        if (!hasVerifiedSession || token.claims.email_verified !== true || expiresIn <= 0) {
+        if (!hasVerifiedSession || token.claims.email_verified !== true || expiresIn <= 0
+          || typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(sessionId)) {
+          setUser(null); setLoading(false)
+          await signOut(firebaseAuth).catch(() => undefined)
+          return
+        }
+        const session = await getDocFromServer(doc(firestore, 'authSessions', sessionId))
+        if (current !== generation) return
+        if (session.data()?.uid !== firebaseUser.uid) {
           setUser(null); setLoading(false)
           await signOut(firebaseAuth).catch(() => undefined)
           return
         }
         setUser({ id: firebaseUser.uid, name: firebaseUser.displayName ?? 'SkillSwap member', email: firebaseUser.email ?? '' })
         setLoading(false)
-        expiryTimer = setTimeout(() => { setUser(null); void signOut(firebaseAuth).catch(() => undefined) }, expiresIn)
+        expiryTimer = setTimeout(() => { setUser(null); void signOut(firebaseAuth).catch(() => undefined) }, Math.max(0, expiresIn - (Date.now() - now)))
       } catch {
         if (current === generation) { setUser(null); setLoading(false); await signOut(firebaseAuth).catch(() => undefined) }
       }

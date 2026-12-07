@@ -2,31 +2,38 @@
 
 ## Vercel backend (Firebase Spark)
 
-The frontend uses same-origin Vercel endpoints under `/api/auth/` for password login, registration, Google email challenges, resending, and code verification. Google sign-in runs in an isolated, memory-only Firebase app. The backend verifies that Google ID token and emails the code to the verified account address. Only code verification issues the main app session.
+The frontend uses same-origin Vercel endpoints under `/api/auth/` for registration, password and Google sign-in, email verification, password reset and sign-out. Google sign-in runs in an isolated, memory-only Firebase app. The backend verifies the Google ID token and sends a code to the verified address. The main app session is issued after the email challenge is completed.
 
 Set these Vercel Production environment variables and redeploy:
 
 - The six populated Firebase web settings from `.env.example`.
+- `VITE_FIREBASE_APPCHECK_SITE_KEY`, the public Firebase App Check reCAPTCHA v3 site key. Register the Firebase web app and production domains with App Check. The reCAPTCHA secret belongs in Firebase Console.
+- `APP_URL`, the public HTTPS address used in email links, for example `https://www.skillswap.vip`. This is also the default.
 - `RESEND_API_KEY` as a Secret.
 - `AUTH_EMAIL_FROM`, for example `SkillSwap <onboarding@resend.dev>` for owner-only testing, or an address at your verified Resend domain.
 - `FIREBASE_SERVICE_ACCOUNT_JSON` as a Secret containing the complete Firebase Admin service-account JSON for the same project.
+- Optional `FIREBASE_WEB_API_KEY` for server-to-server Identity Toolkit requests. Use a same-project key with appropriate API restrictions if the browser key is restricted to HTTP referrers.
 - Optional `OTP_HMAC_KEY` as a Secret with at least 32 random characters. If omitted, the backend derives a purpose-specific HMAC key from the private service-account key. Rotating that private key invalidates outstanding codes.
 
-Enable Email/Password in Firebase Authentication and create the default Firestore database. Publish `firestore.rules` before storing challenges, so clients cannot access them. Keep service-account JSON files out of Git and browser variables.
+Enable Email/Password in Firebase Authentication and create the default Firestore database. Add the `APP_URL` hostname to Firebase Authentication → Settings → Authorized domains. Enable Firebase email enumeration protection and set the password policy to require 12–128 characters, including for reset. Keep service-account JSON files out of Git and browser variables.
 
-Vercel routes enforce same-origin JSON requests and transactional IP, email, account, and code-attempt limits. App Check is not required by these Vercel routes. There is a shared limit of 100 attempted email sends per rolling 24 hours, including failed deliveries. No Cloud Functions deployment or Blaze upgrade is needed for these routes. Firebase and Resend free-tier quotas still apply.
+Vercel routes enforce same-origin JSON requests and transactional IP, email, account, and code-attempt limits. Registration requires a valid App Check token for the configured `VITE_FIREBASE_APP_ID`. Firebase's own public Auth endpoints use Firebase's abuse controls. A direct Firebase credential cannot grant a SkillSwap session. There is a shared limit of 100 verification email attempts per 24-hour window, including failed deliveries. Firebase Authentication sends password reset email using its configured template and quota. The app always displays the same acceptance message for valid addresses within the rate limit. Check Firebase's password reset template/action handler and delivery to a test mailbox before rollout.
+
+Deploy the backend and publish the updated Firestore and Storage rules together. The rules require a revocable `authSessions` record. When prompted, grant Storage Rules permission to read the default Firestore database. Existing Firebase accounts and Firestore profiles are reused. Existing sessions need a fresh sign-in after the update. Add a Firestore TTL policy for `authSessions.expiresAt` to clean up expired sessions.
+
+An unverified email receives a code and a confirmation link. Both expire after 10 minutes and share single-use verification. Resending replaces both. The confirmation secret is in the URL fragment and is submitted only after the user clicks Confirm. Sign-out removes the session record and clears the browser session. Protected database operations, avatar writes and authenticated APIs reject that session after sign-out.
 
 Check `/api/auth/health` after deployment. HTTP 200 with `ready: true` confirms server configuration and Firestore access. It does not send mail. Actual delivery must be tested through registration/sign-in. Resend's test sender only delivers to the Resend account owner's address.
 
-The `functions/` entry point below remains available as an alternative Firebase Cloud Functions deployment.
+The `functions/` entry point below remains available as an alternative Firebase Cloud Functions deployment. The current web client uses the Vercel endpoints.
 
-Входът с Google използва Firebase Authentication. Входът с парола и код използва Firebase Authentication, Cloud Functions и Resend. Изпращането на имейли изисква настройка и deployment на Cloud Functions.
+Входът с Google използва Firebase Authentication. Имейлите за потвърждение се изпращат от Resend, а тези за възстановяване на парола от Firebase Authentication.
 
 ## Вход с Google
 
 1. В Firebase Console → Authentication → Sign-in method активирайте Google и запазете настройките.
 2. В Authentication → Settings → Authorized domains добавете `skill-swap-eight-delta.vercel.app`.
-3. Добавете настройките на Firebase Web приложението (`VITE_FIREBASE_*` от `.env.example`) във Vercel → Settings → Environment Variables → Production и направете Redeploy. Ключът за App Check е необходим за входа с имейл код.
+3. Добавете настройките на Firebase Web приложението (`VITE_FIREBASE_*` от `.env.example`) във Vercel → Settings → Environment Variables → Production и направете Redeploy. Vercel проверява App Check при регистрация с имейл и парола. Алтернативните callable функции го изискват за всички операции.
 4. Публикувайте обновените правила с `firebase deploy --project skillswap-ba92b --only firestore:rules,storage`, ако услугите са активирани в проекта.
 
 След входа с Google се изпраща код чрез Resend. Достъпът до приложението изисква проверен код както за Google, така и за вход с парола. Сесията изтича след 12 часа.
@@ -35,8 +42,8 @@ The `functions/` entry point below remains available as an alternative Firebase 
 
 1. Клиентът изпраща имейл и парола към `startEmailAuth`. Паролата се проверява чрез Firebase, а новите акаунти се създават непотвърдени.
 2. Сървърът изпраща криптографски генериран шестцифрен код. В Firestore остава само HMAC на кода, а не самият код или паролата.
-3. `verifyEmailAuthCode` проверява кода и атомарно го отбелязва като използван. След проверката сървърът издава Firebase custom token с `email_otp` и `otp_verified_at`.
-4. Firestore/Storage rules изискват тези claims и потвърден имейл. Обикновен Firebase вход с парола не дава достъп до защитените данни.
+3. `verifyEmailAuthCode` проверява кода или линка и отбелязва заявката като използвана в транзакция. След проверката сървърът създава запис за сесията и издава Firebase custom token с `email_otp`, `otp_verified_at` и `session_id`.
+4. Firestore, защитените Storage операции и сървърните API изискват валидна сесия и потвърден имейл.
 
 Кодът важи 10 минути от първата заявка. Има максимум 5 грешни опита, 60 секунди между изпращанията и максимум 3 повторни изпращания. Повторното изпращане сменя кода, без да нулира грешките или срока. Има допълнителни транзакционни лимити по IP, имейл и акаунт. Нов вход анулира предишния код за акаунта. Всяка callable функция изисква Firebase App Check.
 
@@ -47,7 +54,7 @@ The `functions/` entry point below remains available as an alternative Firebase 
 - Създайте Firebase проект и Web приложение; активирайте Email/Password Authentication и Firestore.
 - За deployment на Cloud Functions е необходим [Blaze plan](https://firebase.google.com/docs/functions/get-started). Това е външна настройка с billing; не е включвана автоматично.
 - В Authentication задайте политика с минимум 12 и максимум 128 знака за нови пароли и активирайте email enumeration protection. Използвайте собствен домейн в Authorized domains.
-- Регистрирайте Web приложението в [App Check с reCAPTCHA v3](https://firebase.google.com/docs/ap p-check/web/recaptcha-provider). Добавете домейните на приложението. Секретният reCAPTCHA ключ е за Firebase Console; публичният site key е за клиента.
+- Регистрирайте Web приложението в [App Check с reCAPTCHA v3](https://firebase.google.com/docs/app-check/web/recaptcha-provider). Добавете домейните на приложението. Въведете секретния reCAPTCHA ключ във Firebase Console и публичния site key в клиентската конфигурация.
 - Копирайте стойностите от `.env.example` в `.env.local`, включително `VITE_FIREBASE_APPCHECK_SITE_KEY`. Задайте `VITE_ENABLE_DEMO_AUTH=false`.
 - За локална работа с реален backend задайте `VITE_FIREBASE_APPCHECK_DEBUG=true` в `.env.local` и попълнете `VITE_FIREBASE_APPCHECK_SITE_KEY`. Рестартирайте Vite, отворете приложението и регистрирайте debug токена от browser console във Firebase Console → App Check → Web app → Manage debug tokens. Debug режимът се включва само при development. Пазете токена извън Git. Не изключвайте `enforceAppCheck` в production.
 

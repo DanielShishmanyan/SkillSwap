@@ -1,5 +1,5 @@
-import { FieldValue, Timestamp } from 'firebase-admin/firestore'
-import { canResend, CODE_LIFETIME_MS, createChallengeId, createCode, digest, nextRateLimit, RESEND_DELAY_MS, validateStart, verifyChallenge } from './otp.js'
+import { canResend, CODE_LIFETIME_MS, createChallengeId, createCode, digest, nextRateLimit, normalizeEmail, RESEND_DELAY_MS, SESSION_LIFETIME_SECONDS, validateStart, verifyChallenge } from './otp.js'
+import { isVerifiedSession, sessionRef } from './session.js'
 
 export class AuthError extends Error {
   constructor(code, message) {
@@ -8,8 +8,11 @@ export class AuthError extends Error {
   }
 }
 
-export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, firebaseWebKey, emailFrom }) {
-  const invalidCode = () => new AuthError('invalid-argument', 'The code is invalid, expired, or already used. Start again if needed.')
+export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, firebaseWebKey, emailFrom,
+  appUrl = 'https://www.skillswap.vip', verifyRegistrationApp }) {
+  const appOrigin = new URL(appUrl).origin
+  const loginUrl = new URL('/login', appOrigin).href
+  const invalidCode = () => new AuthError('invalid-argument', 'The verification code or link is invalid, expired, or already used. Sign in to request a new email.')
   const challengeRef = id => db.collection('authChallenges').doc(id)
 
   function getChallengeId(data) {
@@ -27,23 +30,37 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
       const now = Date.now()
       const updates = snapshots.map((snapshot, index) => nextRateLimit(snapshot.data(), buckets[index][1], now))
       if (updates.some(update => !update)) throw new AuthError('resource-exhausted', 'Too many attempts. Please try again in 15 minutes.')
-      updates.forEach((update, index) => transaction.set(refs[index], { ...update, deleteAfter: Timestamp.fromMillis(update.resetAt) }))
+      updates.forEach((update, index) => transaction.set(refs[index], { ...update, deleteAfter: new Date(update.resetAt) }))
     })
   }
 
-  async function sendEmail(email, code, id, generation) {
+  function makeChallengeSecrets(id, includeLink) {
+    const { code, codeHash } = createCode(otpSecret, id)
+    if (!includeLink) return { code, codeHash }
+    const linkToken = createChallengeId()
+    const url = new URL('/verify-email', appOrigin)
+    url.hash = new URLSearchParams({ challenge: id, token: linkToken }).toString()
+    return { code, codeHash, link: url.href, linkHash: digest(otpSecret, `link:${id}:${linkToken}`) }
+  }
+
+  async function sendEmail(email, secrets, id, generation) {
     await db.runTransaction(async transaction => {
       const ref = db.collection('authRateLimits').doc(digest(otpSecret, 'email:daily-budget'))
       const record = (await transaction.get(ref)).data()
       const update = nextRateLimit(record, 100, Date.now(), 24 * 60 * 60 * 1000)
       if (!update) throw new AuthError('resource-exhausted', 'The daily email limit has been reached. Please try again tomorrow.')
-      transaction.set(ref, { ...update, deleteAfter: Timestamp.fromMillis(update.resetAt) })
+      transaction.set(ref, { ...update, deleteAfter: new Date(update.resetAt) })
     })
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST', signal: AbortSignal.timeout(15000),
       headers: { Authorization: `Bearer ${resendKey}`, 'Content-Type': 'application/json', 'Idempotency-Key': `auth-${id}-${generation}` },
-      body: JSON.stringify({ from: emailFrom, to: [email], subject: 'Your SkillSwap verification code',
-        text: `Your SkillSwap code is: ${code}\n\nIt expires 10 minutes after your initial request and can be used only once. Never share this code.\n\nIf you did not request this email, you can ignore it.` }),
+      body: JSON.stringify({ from: emailFrom, to: [email], subject: 'Your SkillSwap email verification',
+        text: [
+          `Your SkillSwap code is: ${secrets.code}`,
+          ...(secrets.link ? [`Confirm your email: ${secrets.link}`] : []),
+          'Verification expires 10 minutes after your initial request and can be completed only once. Keep this email private.',
+          'If you did not request this email, you can ignore it.',
+        ].join('\n\n') }),
     })
     if (response.status === 403 && emailFrom.includes('@resend.dev')) {
       throw new AuthError('failed-precondition', 'The test sender can only email the address registered with Resend. Use that address or configure a verified sending domain.')
@@ -64,11 +81,15 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     return { challengeId: id, expiresAt: record.expiresAt, resendAfter: record.resendAfter }
   }
 
-  async function passwordLogin(email, password) {
-    const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(firebaseWebKey)}`, {
+  function identityRequest(action, data) {
+    return fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${action}?key=${encodeURIComponent(firebaseWebKey)}`, {
       method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, returnSecureToken: true }),
+      body: JSON.stringify(data),
     })
+  }
+
+  async function passwordLogin(email, password) {
+    const response = await identityRequest('signInWithPassword', { email, password, returnSecureToken: true })
     if (!response.ok) throw new AuthError('unauthenticated', 'Unable to sign in. Check your email and password.')
     const result = await response.json()
     if (!result.localId || result.mfaPendingCredential) throw new AuthError('unauthenticated', 'Unable to sign in with this method.')
@@ -79,15 +100,23 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
   const startEmailAuth = async request => {
     const input = validateStart(request.data)
     if (!input) throw new AuthError('invalid-argument', 'Check your details. New passwords need 12–128 characters and names need 2–80 characters.')
-    await rateLimit(request, 'start', [[`email:start:${input.email}`, 6]])
     let account
     if (input.purpose === 'register') {
+      await rateLimit(request, 'register')
+      if (!request.app?.appId && !(await verifyRegistrationApp?.(request.appCheckToken))) {
+        throw new AuthError('permission-denied', 'Security verification failed. Reload the page and try again.')
+      }
+      await rateLimit(request, 'register-email', [[`email:register:${input.email}`, 4]])
       try {
         account = await adminAuth.createUser({ email: input.email, password: input.password, displayName: input.name, emailVerified: false })
-      } catch {
-        throw new AuthError('failed-precondition', 'Unable to create this account. Try signing in, or try again later.')
+      } catch (error) {
+        if (error.code !== 'auth/email-already-exists') throw error
+        throw new AuthError('failed-precondition', 'An account already uses this email. Sign in or reset your password.')
       }
-    } else account = await passwordLogin(input.email, input.password)
+    } else {
+      await rateLimit(request, 'start', [[`email:start:${input.email}`, 6]])
+      account = await passwordLogin(input.email, input.password)
+    }
     if (account.disabled) throw new AuthError('unauthenticated', 'Unable to sign in.')
 
     return sendChallenge(account, input.purpose)
@@ -122,11 +151,12 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
 
   async function sendChallenge(account, purpose) {
     const id = createChallengeId()
-    const { code, codeHash } = createCode(otpSecret, id)
+    const secrets = makeChallengeSecrets(id, !account.emailVerified)
     const now = Date.now()
-    const record = { uid: account.uid, email: account.email, codeHash, attempts: 0, resends: 0, consumed: false, emailSent: false,
+    const record = { uid: account.uid, email: account.email, codeHash: secrets.codeHash, linkHash: secrets.linkHash ?? null,
+      attempts: 0, resends: 0, consumed: false, emailSent: false,
       credentialsValidAfter: account.tokensValidAfterTime ?? '', createdAt: now, expiresAt: now + CODE_LIFETIME_MS,
-      resendAfter: now + RESEND_DELAY_MS, deleteAfter: Timestamp.fromMillis(now + CODE_LIFETIME_MS) }
+      resendAfter: now + RESEND_DELAY_MS, deleteAfter: new Date(now + CODE_LIFETIME_MS) }
     const pointer = db.collection('authChallengeOwners').doc(account.uid)
     await db.runTransaction(async transaction => {
       const old = (await transaction.get(pointer)).data()
@@ -135,7 +165,7 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
       transaction.create(challengeRef(id), record)
       transaction.set(pointer, { challengeId: id, resendAfter: record.resendAfter, deleteAfter: record.deleteAfter })
     })
-    try { await sendEmail(record.email, code, id, 0) }
+    try { await sendEmail(record.email, secrets, id, 0) }
     catch (error) {
       if (error instanceof AuthError && error.code === 'resource-exhausted') throw error
       const deliveryMessage = error instanceof AuthError ? error.message : 'The email could not be sent.'
@@ -150,25 +180,29 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
   const resendEmailAuthCode = async request => {
     const id = getChallengeId(request.data)
     await rateLimit(request, 'resend')
-    let { code, codeHash } = createCode(otpSecret, id)
-    const record = await db.runTransaction(async transaction => {
+    const { record, secrets } = await db.runTransaction(async transaction => {
       const ref = challengeRef(id)
       const current = (await transaction.get(ref)).data()
       const now = Date.now()
       if (!canResend(current, now)) throw new AuthError('failed-precondition', 'Wait before resending, or restart sign-in if your code expired.')
-      while (codeHash === current.codeHash) ({ code, codeHash } = createCode(otpSecret, id))
-      const updated = { ...current, codeHash, resends: current.resends + 1, resendAfter: now + RESEND_DELAY_MS, emailSent: false }
-      transaction.update(ref, { codeHash, resends: updated.resends, resendAfter: updated.resendAfter, emailSent: false })
-      return updated
+      let secrets = makeChallengeSecrets(id, Boolean(current.linkHash))
+      while (secrets.codeHash === current.codeHash) secrets = makeChallengeSecrets(id, Boolean(current.linkHash))
+      const update = { codeHash: secrets.codeHash, linkHash: secrets.linkHash ?? null,
+        resends: current.resends + 1, resendAfter: now + RESEND_DELAY_MS, emailSent: false }
+      transaction.update(ref, update)
+      return { record: { ...current, ...update }, secrets }
     })
-    await sendEmail(record.email, code, id, record.resends)
+    await sendEmail(record.email, secrets, id, record.resends)
     await confirmDelivery(id, record.resends)
     return publicChallenge(id, record)
   }
 
   const verifyEmailAuthCode = async request => {
     const id = getChallengeId(request.data)
-    if (typeof request.data.code !== 'string' || !/^\d{6}$/.test(request.data.code)) throw invalidCode()
+    const viaLink = typeof request.data.linkToken === 'string'
+    const proof = viaLink ? request.data.linkToken : request.data.code
+    const format = viaLink ? /^[A-Za-z0-9_-]{43}$/ : /^\d{6}$/
+    if (typeof proof !== 'string' || !format.test(proof)) throw invalidCode()
     await rateLimit(request, 'verify')
     const ref = challengeRef(id)
     const initial = (await ref.get()).data()
@@ -176,7 +210,7 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     await rateLimit(request, 'verify-account', [[`uid:verify:${initial.uid}`, 10]])
     const record = await db.runTransaction(async transaction => {
       const current = (await transaction.get(ref)).data()
-      const decision = verifyChallenge(current, id, request.data.code, otpSecret, Date.now())
+      const decision = verifyChallenge(current, id, proof, otpSecret, Date.now(), viaLink)
       // Commit failed attempts too; throwing inside the transaction would roll them back.
       if (decision.updates) transaction.update(ref, decision.updates)
       return decision.accepted ? current : null
@@ -188,14 +222,49 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     const profile = db.collection('users').doc(account.uid)
     await db.runTransaction(async transaction => {
       if ((await transaction.get(profile)).exists) return
+      const createdAt = new Date()
       transaction.create(profile, { id: account.uid, name: account.displayName ?? 'SkillSwap member', email: account.email, avatar: '', bio: '', location: '',
         availability: { days: [], time: '', timezone: 'Europe/Sofia' }, ratingAverage: 0, ratingCount: 0, completedSwaps: 0,
-        completedLessons: 0, xp: 0, level: 1, teaches: [], learns: [], achievements: [], createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() })
+        completedLessons: 0, xp: 0, level: 1, teaches: [], learns: [], achievements: [], createdAt, updatedAt: createdAt })
     })
     // These claims belong to this custom-token session, never to all password sign-ins for the user.
-    const customToken = await adminAuth.createCustomToken(account.uid, { email_otp: true, otp_verified_at: Math.floor(Date.now() / 1000) })
+    const sessionId = createChallengeId()
+    const issuedAt = Math.floor(Date.now() / 1000)
+    const customToken = await adminAuth.createCustomToken(account.uid, { email_otp: true, otp_verified_at: issuedAt, session_id: sessionId })
+    await sessionRef(db, sessionId).create({ uid: account.uid, expiresAt: new Date((issuedAt + SESSION_LIFETIME_SECONDS) * 1000) })
     return { customToken }
   }
 
-  return { startEmailAuth, startGoogleEmailAuth, resendEmailAuthCode, verifyEmailAuthCode }
+  const requestPasswordReset = async request => {
+    const email = normalizeEmail(request.data?.email)
+    if (!email) throw new AuthError('invalid-argument', 'Enter a valid email address.')
+    await rateLimit(request, 'reset', [[`email:reset:${email}`, 3]])
+    // Firebase performs delivery and validates the expiring, single-use action code.
+    // Return the same result for unknown addresses, disabled users and delivery errors.
+    try {
+      const response = await identityRequest('sendOobCode', { requestType: 'PASSWORD_RESET', email, continueUrl: loginUrl })
+      if (!response.ok) {
+        const result = await response.json()
+        if (!['EMAIL_NOT_FOUND', 'USER_DISABLED'].includes(result.error?.message)) console.error('Firebase password reset request failed', { status: response.status })
+      }
+    } catch {
+      console.error('Firebase password reset request failed')
+    }
+    return { accepted: true }
+  }
+
+  const endSession = async request => {
+    const token = request.authorization
+    let identity = request.auth?.token
+    if (!identity && typeof token === 'string' && token.startsWith('Bearer ') && token.length <= 10000) {
+      try { identity = await adminAuth.verifyIdToken(token.slice(7)) }
+      catch (error) {
+        if (!['auth/argument-error', 'auth/id-token-expired', 'auth/invalid-id-token'].includes(error.code)) throw error
+      }
+    }
+    if (isVerifiedSession(identity)) await sessionRef(db, identity.session_id).delete()
+    return { signedOut: true }
+  }
+
+  return { startEmailAuth, startGoogleEmailAuth, resendEmailAuthCode, verifyEmailAuthCode, requestPasswordReset, endSession }
 }

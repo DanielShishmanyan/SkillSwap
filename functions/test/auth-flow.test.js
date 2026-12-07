@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { after, test } from 'node:test'
 import { createAuthHttpHandler } from '../../server/auth-http.js'
 import { createAuthHandlers } from '../src/auth-handlers.js'
@@ -9,6 +10,7 @@ process.env.OTP_HMAC_KEY = 'emulator-only-hmac-secret-at-least-32-characters'
 process.env.RESEND_API_KEY = 'emulator-only-placeholder'
 process.env.FIREBASE_WEB_API_KEY = 'emulator-only-placeholder'
 process.env.AUTH_EMAIL_FROM = 'SkillSwap <test@example.com>'
+process.env.APP_URL = 'http://localhost:4178'
 const originalFetch = globalThis.fetch
 const emails = []
 globalThis.fetch = async (input, init) => {
@@ -22,12 +24,18 @@ globalThis.fetch = async (input, init) => {
   }
   return originalFetch(input, init)
 }
-const { startEmailAuth, resendEmailAuthCode, verifyEmailAuthCode } = await import('../src/index.js')
+const { startEmailAuth, resendEmailAuthCode, verifyEmailAuthCode, requestPasswordReset } = await import('../src/index.js')
 const { getFirestore } = await import('firebase-admin/firestore')
 const { getAuth } = await import('firebase-admin/auth')
 const { getApps, deleteApp } = await import('firebase-admin/app')
-const request = data => ({ data, rawRequest: { ip: '127.0.0.2', socket: { remoteAddress: '127.0.0.2' } } })
+const requireVercelDependency = createRequire(new URL('../../package.json', import.meta.url))
+const vercelAdmin = requireVercelDependency('firebase-admin/app')
+const vercelApp = vercelAdmin.initializeApp({ projectId: 'demo-skillswap-auth' }, 'vercel-auth-test')
+const vercelDb = requireVercelDependency('firebase-admin/firestore').getFirestore(vercelApp)
+const vercelAuth = requireVercelDependency('firebase-admin/auth').getAuth(vercelApp)
+const request = data => ({ data, app: { appId: 'fixture-app' }, rawRequest: { ip: '127.0.0.2', socket: { remoteAddress: '127.0.0.2' } } })
 const latestCode = () => emails.at(-1).text.match(/code is: (\d{6})/)[1]
+const latestLink = () => new URL(emails.at(-1).text.match(/Confirm your email: (\S+)/)[1])
 
 test('Google credentials request a code for the verified account and only the code issues an app session', async () => {
   const { initializeApp, deleteApp } = await import('firebase/app')
@@ -71,11 +79,12 @@ test('Google credentials request a code for the verified account and only the co
 
 test('Vercel HTTP routes send and verify codes using the shared Firebase backend', async () => {
   const api = createAuthHttpHandler(() => ({ handlers: createAuthHandlers({
-    db: getFirestore(), adminAuth: getAuth(), otpSecret: process.env.OTP_HMAC_KEY,
+    db: vercelDb, adminAuth: vercelAuth, otpSecret: process.env.OTP_HMAC_KEY,
     resendKey: process.env.RESEND_API_KEY, firebaseWebKey: process.env.FIREBASE_WEB_API_KEY,
     emailFrom: process.env.AUTH_EMAIL_FROM,
+    verifyRegistrationApp: async token => token === 'emulator-attestation',
   }) }))
-  async function post(action, body) {
+  async function post(action, body, headers) {
     const response = {
       setHeader() {},
       status(code) { this.statusCode = code; return this },
@@ -83,22 +92,120 @@ test('Vercel HTTP routes send and verify codes using the shared Firebase backend
     }
     await api({
       method: 'POST', query: { action }, body, socket: { remoteAddress: '127.0.0.3' },
-      headers: { host: 'skillswap.example', origin: 'https://skillswap.example', 'content-type': 'application/json' },
+      headers: { host: 'skillswap.example', origin: 'https://skillswap.example', 'content-type': 'application/json', ...headers },
     }, response)
     return response
   }
   const email = `vercel-${Date.now()}@example.com`
-  const start = await post('startEmailAuth', { purpose: 'register', email, name: 'Vercel Member', password: 'safe-test-passphrase' })
+  const registration = { purpose: 'register', email, name: 'Vercel Member', password: 'safe-test-passphrase' }
+  const appCheck = { 'x-firebase-appcheck': 'emulator-attestation' }
+  assert.equal((await post('startEmailAuth', registration)).statusCode, 403)
+  await assert.rejects(getAuth().getUserByEmail(email), { code: 'auth/user-not-found' })
+  assert.equal((await post('startEmailAuth', { ...registration, password: 'short' }, appCheck)).statusCode, 400)
+  const start = await post('startEmailAuth', registration, appCheck)
   assert.equal(start.statusCode, 200)
   assert.equal(start.body.data.customToken, undefined)
-  const verified = await post('verifyEmailAuthCode', { challengeId: start.body.data.challengeId, code: latestCode() })
+  assert.equal((await post('startEmailAuth', registration, appCheck)).statusCode, 409)
+  const challengeId = start.body.data.challengeId
+  const originalProof = new URLSearchParams(latestLink().hash.slice(1))
+  assert.equal(originalProof.get('challenge'), challengeId)
+  const challenge = getFirestore().collection('authChallenges').doc(challengeId)
+  await challenge.update({ resendAfter: Date.now() - 1 })
+  assert.equal((await post('resendEmailAuthCode', { challengeId })).statusCode, 200)
+  const proof = { challengeId, linkToken: new URLSearchParams(latestLink().hash.slice(1)).get('token') }
+  assert.equal((await post('verifyEmailAuthCode', { challengeId, linkToken: originalProof.get('token') })).statusCode, 400)
+  const { expiresAt } = (await challenge.get()).data()
+  await challenge.update({ expiresAt: Date.now() - 1 })
+  assert.equal((await post('verifyEmailAuthCode', proof)).statusCode, 400)
+  await challenge.update({ expiresAt })
+  const verified = await post('verifyEmailAuthCode', proof)
   assert.equal(verified.statusCode, 200)
   assert.ok(verified.body.data.customToken)
   const replay = await post('verifyEmailAuthCode', { challengeId: start.body.data.challengeId, code: latestCode() })
   assert.equal(replay.statusCode, 400)
+  assert.equal((await post('verifyEmailAuthCode', proof)).statusCode, 400)
+  const { initializeApp, deleteApp } = await import('firebase/app')
+  const { getAuth: clientAuth, connectAuthEmulator, signInWithCustomToken } = await import('firebase/auth')
+  const app = initializeApp({ apiKey: 'emulator-only' }, 'logout-test')
+  try {
+    const auth = clientAuth(app)
+    connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings: true })
+    const { user } = await signInWithCustomToken(auth, verified.body.data.customToken)
+    const { claims, token } = await user.getIdTokenResult()
+    const session = getFirestore().collection('authSessions').doc(claims.session_id)
+    assert.equal((await session.get()).data().uid, user.uid)
+    const { createBookingHttp } = await import('../../server/booking-http.js')
+    const bookings = createBookingHttp(() => ({ db: getFirestore(), adminAuth: getAuth(), bookings: { list: () => [] } }), 'sessions')
+    const authorization = `Bearer ${token}`
+    async function list(headers) {
+      const response = { setHeader() {}, status(code) { this.statusCode = code; return this }, json() { return this } }
+      await bookings({ method: 'POST', query: { action: 'list' }, body: {},
+        headers: { host: 'skillswap.example', origin: 'https://skillswap.example', 'content-type': 'application/json', ...headers } }, response)
+      return response.statusCode
+    }
+    assert.equal(await list({}), 401)
+    assert.equal(await list({ authorization }), 200)
+    assert.equal((await post('endSession', {}, { authorization })).statusCode, 200)
+    assert.equal((await session.get()).exists, false)
+    assert.equal(await list({ authorization }), 401)
+  } finally { await deleteApp(app) }
 })
 
-after(async () => { globalThis.fetch = originalFetch; await Promise.all(getApps().map(deleteApp)) })
+test('password reset returns the same result and Firebase accepts its action code just once', async () => {
+  const email = `reset-${Date.now()}@example.com`
+  await getAuth().createUser({ email, password: 'old-test-passphrase' })
+  const known = await requestPasswordReset.run(request({ email }))
+  const unknown = await requestPasswordReset.run(request({ email: `unknown-${email}` }))
+  assert.deepEqual(known, { accepted: true })
+  assert.deepEqual(unknown, known)
+
+  const emulator = `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`
+  const response = await fetch(`${emulator}/emulator/v1/projects/demo-skillswap-auth/oobCodes`)
+  const { oobCodes } = await response.json()
+  const code = oobCodes.find(item => item.email === email && item.requestType === 'PASSWORD_RESET').oobCode
+  const { initializeApp, deleteApp } = await import('firebase/app')
+  const { getAuth: clientAuth, connectAuthEmulator, confirmPasswordReset, signInWithEmailAndPassword, verifyPasswordResetCode } = await import('firebase/auth')
+  const app = initializeApp({ apiKey: 'emulator-only' }, 'password-reset')
+  try {
+    const auth = clientAuth(app)
+    connectAuthEmulator(auth, emulator, { disableWarnings: true })
+    assert.equal(await verifyPasswordResetCode(auth, code), email)
+    await confirmPasswordReset(auth, code, 'new-test-passphrase')
+    await assert.rejects(confirmPasswordReset(auth, code, 'another-test-passphrase'))
+    await assert.rejects(signInWithEmailAndPassword(auth, email, 'old-test-passphrase'))
+    assert.equal((await signInWithEmailAndPassword(auth, email, 'new-test-passphrase')).user.email, email)
+  } finally { await deleteApp(app) }
+  await requestPasswordReset.run(request({ email }))
+  await requestPasswordReset.run(request({ email }))
+  await assert.rejects(requestPasswordReset.run(request({ email })), { code: 'resource-exhausted' })
+})
+
+test('registration and password sign-in enforce server-side attempt limits', async () => {
+  const adminAuth = getAuth()
+  const handlers = createAuthHandlers({
+    db: getFirestore(), adminAuth, otpSecret: process.env.OTP_HMAC_KEY, resendKey: process.env.RESEND_API_KEY,
+    firebaseWebKey: process.env.FIREBASE_WEB_API_KEY, emailFrom: process.env.AUTH_EMAIL_FROM,
+  })
+  const email = `limit-${Date.now()}@example.com`
+  const password = 'safe-test-passphrase'
+  const registration = { data: { purpose: 'register', email, password, name: 'Test Member' }, rawRequest: { ip: '127.0.0.10' } }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await assert.rejects(handlers.startEmailAuth(registration), { code: 'permission-denied' })
+  }
+  await assert.rejects(handlers.startEmailAuth(registration), { code: 'resource-exhausted' })
+  await adminAuth.createUser({ email, password })
+  const login = { data: { purpose: 'login', email, password: 'wrong-password' }, rawRequest: { ip: '127.0.0.11' } }
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await assert.rejects(handlers.startEmailAuth(login), { code: 'unauthenticated' })
+  }
+  await assert.rejects(handlers.startEmailAuth({ ...login, data: { ...login.data, password } }), { code: 'resource-exhausted' })
+})
+
+after(async () => {
+  globalThis.fetch = originalFetch
+  await vercelAdmin.deleteApp(vercelApp)
+  await Promise.all(getApps().map(deleteApp))
+})
 
 test('registration, resend and concurrent verification enforce the full server flow', async () => {
   const email = `flow-${Date.now()}@example.com`

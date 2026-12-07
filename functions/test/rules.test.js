@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { after, before, test } from 'node:test'
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing'
-import { doc, getDoc, setDoc } from 'firebase/firestore'
+import { deleteDoc, doc, getDoc, setDoc, updateDoc } from 'firebase/firestore'
 import { ref, uploadBytes } from 'firebase/storage'
 
 let environment
 const now = Math.floor(Date.now() / 1000)
-const verified = { email_verified: true, email_otp: true, otp_verified_at: now, firebase: { sign_in_provider: 'custom' } }
+const sessionId = uid => uid.padEnd(43, '_')
+const verified = { email_verified: true, email_otp: true, otp_verified_at: now, session_id: sessionId('alice'), firebase: { sign_in_provider: 'custom' } }
 
 before(async () => {
   environment = await initializeTestEnvironment({ projectId: 'demo-skillswap-auth',
@@ -18,6 +19,10 @@ before(async () => {
     await setDoc(doc(context.firestore(), 'users/alice'), { id: 'alice', name: 'Alice', email: 'alice@example.com', ratingAverage: 0, xp: 0 })
     await setDoc(doc(context.firestore(), 'authChallenges/secret'), { codeHash: 'private' })
     await setDoc(doc(context.firestore(), 'sessionBookings/shared'), { participantIds: ['alice', 'bob'] })
+    await setDoc(doc(context.firestore(), 'conversations/shared'), { participantIds: ['alice', 'bob'] })
+    for (const uid of ['alice', 'bob', 'outsider', 'logout']) {
+      await setDoc(doc(context.firestore(), 'authSessions', sessionId(uid)), { uid })
+    }
   })
 })
 after(async () => { await environment?.cleanup() })
@@ -46,11 +51,33 @@ test('clients cannot read or write challenges or rate limits even after verifica
 
 test('only verified participants can read a booking and all client writes are denied', async () => {
   for (const uid of ['alice', 'bob']) {
-    const db = environment.authenticatedContext(uid, verified).firestore()
+    const db = environment.authenticatedContext(uid, { ...verified, session_id: sessionId(uid) }).firestore()
     await assertSucceeds(getDoc(doc(db, 'sessionBookings/shared')))
     await assertFails(setDoc(doc(db, 'sessionBookings/shared'), { participantIds: [uid] }))
   }
-  await assertFails(getDoc(doc(environment.authenticatedContext('outsider', verified).firestore(), 'sessionBookings/shared')))
+  const outsider = environment.authenticatedContext('outsider', { ...verified, session_id: sessionId('outsider') }).firestore()
+  await assertSucceeds(getDoc(doc(outsider, 'users/alice')))
+  await assertFails(getDoc(doc(outsider, 'sessionBookings/shared')))
+  await assertFails(getDoc(doc(outsider, 'conversations/shared')))
+  const alice = environment.authenticatedContext('alice', verified).firestore()
+  await assertSucceeds(getDoc(doc(alice, 'conversations/shared')))
+  await assertFails(updateDoc(doc(alice, 'conversations/shared'), { participantIds: ['alice', 'outsider'] }))
+})
+
+test('revoking a session blocks the same verified claims in Firestore and Storage', async () => {
+  const id = sessionId('logout')
+  const active = environment.authenticatedContext('logout', { ...verified, session_id: id })
+  const profile = doc(active.firestore(), 'users/alice')
+  const avatar = ref(active.storage(), 'avatars/logout/test.png')
+  const upload = () => uploadBytes(avatar, new Uint8Array([137, 80, 78, 71]), { contentType: 'image/png' })
+  await assertSucceeds(getDoc(profile))
+  await assertSucceeds(upload())
+  await assertFails(deleteDoc(doc(active.firestore(), 'authSessions', id)))
+  const alice = environment.authenticatedContext('alice', verified).firestore()
+  await assertFails(getDoc(doc(alice, 'authSessions', id)))
+  await environment.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), 'authSessions', id)))
+  await assertFails(getDoc(profile))
+  await assertFails(upload())
 })
 
 test('Google sign-ins cannot access Firebase resources until a code-verified session is issued', async () => {
@@ -98,9 +125,13 @@ test('custom-token verification claims survive refresh but do not leak to passwo
     connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings: true })
     const email = `test-${Date.now()}@example.com`
     const account = await adminAuth(admin).createUser({ email, password: 'safe-test-passphrase', emailVerified: true })
-    const token = await adminAuth(admin).createCustomToken(account.uid, { email_otp: true, otp_verified_at: now })
+    const id = sessionId(account.uid)
+    await environment.withSecurityRulesDisabled(context => setDoc(doc(context.firestore(), 'authSessions', id), { uid: account.uid }))
+    const token = await adminAuth(admin).createCustomToken(account.uid, { email_otp: true, otp_verified_at: now, session_id: id })
     const result = await signInWithCustomToken(auth, token)
-    assert.equal((await result.user.getIdTokenResult(true)).claims.email_otp, true)
+    const refreshed = await result.user.getIdTokenResult(true)
+    assert.equal(refreshed.claims.email_otp, true)
+    assert.equal(refreshed.claims.session_id, id)
     await signOut(auth)
     const passwordOnly = await signInWithEmailAndPassword(auth, email, 'safe-test-passphrase')
     assert.equal((await passwordOnly.user.getIdTokenResult()).claims.email_otp, undefined)
