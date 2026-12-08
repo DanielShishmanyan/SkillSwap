@@ -20,7 +20,7 @@ The frontend uses same-origin Vercel endpoints under `/api/auth/` for registrati
 Set these Vercel Production environment variables and redeploy:
 
 - The six populated Firebase web settings from `.env.example`.
-- `VITE_FIREBASE_APPCHECK_SITE_KEY`, the public Firebase App Check reCAPTCHA v3 site key. Register the Firebase web app and production domains with App Check. The reCAPTCHA secret belongs in Firebase Console.
+- `VITE_FIREBASE_APPCHECK_SITE_KEY`, the public score-based reCAPTCHA Enterprise site key. Add the production domains to the key in Google Cloud and register the Firebase web app with the same key in App Check.
 - `APP_URL`, the public HTTPS address used in email links, for example `https://www.skillswap.vip`. This is also the default.
 - `RESEND_API_KEY` as a Secret.
 - `AUTH_EMAIL_FROM`, for example `SkillSwap <onboarding@resend.dev>` for owner-only testing, or an address at your verified Resend domain.
@@ -67,7 +67,7 @@ The `functions/` entry point below remains available as an alternative Firebase 
 - Създайте Firebase проект и Web приложение; активирайте Email/Password Authentication и Firestore.
 - За deployment на Cloud Functions е необходим [Blaze plan](https://firebase.google.com/docs/functions/get-started). Това е външна настройка с billing; не е включвана автоматично.
 - В Authentication задайте политика с минимум 12 и максимум 128 знака за нови пароли и активирайте email enumeration protection. Използвайте собствен домейн в Authorized domains.
-- Регистрирайте Web приложението в [App Check с reCAPTCHA v3](https://firebase.google.com/docs/app-check/web/recaptcha-provider). Добавете домейните на приложението. Въведете секретния reCAPTCHA ключ във Firebase Console и публичния site key в клиентската конфигурация.
+- Регистрирайте Web приложението в [App Check с reCAPTCHA Enterprise](https://firebase.google.com/docs/app-check/web/recaptcha-enterprise-provider). Добавете домейните на приложението към ключа в Google Cloud. Използвайте същия публичен site key във Firebase App Check и в клиентската конфигурация.
 - Копирайте стойностите от `.env.example` в `.env.local`, включително `VITE_FIREBASE_APPCHECK_SITE_KEY`. Задайте `VITE_ENABLE_DEMO_AUTH=false`.
 - За локална работа с реален backend задайте `VITE_FIREBASE_APPCHECK_DEBUG=true` в `.env.local` и попълнете `VITE_FIREBASE_APPCHECK_SITE_KEY`. Рестартирайте Vite, отворете приложението и регистрирайте debug токена от browser console във Firebase Console → App Check → Web app → Manage debug tokens. Debug режимът се включва само при development. Пазете токена извън Git. Не изключвайте `enforceAppCheck` в production.
 

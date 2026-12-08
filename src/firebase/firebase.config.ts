@@ -1,5 +1,5 @@
 import { getApp, getApps, initializeApp } from 'firebase/app'
-import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check'
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check'
 import { getAuth } from 'firebase/auth'
 import { getFirestore } from 'firebase/firestore'
 import { getStorage } from 'firebase/storage'
@@ -23,7 +23,7 @@ if (import.meta.env.DEV && import.meta.env.VITE_FIREBASE_APPCHECK_DEBUG === 'tru
   debugGlobal.FIREBASE_APPCHECK_DEBUG_TOKEN = true
 }
 export const appCheck = firebaseApp && appCheckKey
-  ? initializeAppCheck(firebaseApp, { provider: new ReCaptchaV3Provider(appCheckKey), isTokenAutoRefreshEnabled: true })
+  ? initializeAppCheck(firebaseApp, { provider: new ReCaptchaEnterpriseProvider(appCheckKey), isTokenAutoRefreshEnabled: true })
   : null
 export const isDemoAuthEnabled = import.meta.env.DEV && !isFirebaseConfigured && import.meta.env.VITE_ENABLE_DEMO_AUTH === 'true'
 export const auth = firebaseApp ? getAuth(firebaseApp) : null
