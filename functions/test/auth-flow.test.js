@@ -24,7 +24,7 @@ globalThis.fetch = async (input, init) => {
   }
   return originalFetch(input, init)
 }
-const { startEmailAuth, resendEmailAuthCode, verifyEmailAuthCode, requestPasswordReset } = await import('../src/index.js')
+const { getRegistrationChallenge, startEmailAuth, resendEmailAuthCode, verifyEmailAuthCode, requestPasswordReset } = await import('../src/index.js')
 const { getFirestore } = await import('firebase-admin/firestore')
 const { getAuth } = await import('firebase-admin/auth')
 const { getApps, deleteApp } = await import('firebase-admin/app')
@@ -36,6 +36,8 @@ const vercelAuth = requireVercelDependency('firebase-admin/auth').getAuth(vercel
 const request = data => ({ data, app: { appId: 'fixture-app' }, rawRequest: { ip: '127.0.0.2', socket: { remoteAddress: '127.0.0.2' } } })
 const latestCode = () => emails.at(-1).text.match(/code is: (\d{6})/)[1]
 const latestLink = () => new URL(emails.at(-1).text.match(/Confirm your email: (\S+)/)[1])
+const passwordForRegistration = 'Safe-test-passphrase1!'
+const answerFor = ({ id, left, right }) => ({ id, answer: String(left + right) })
 
 test('Google credentials request a code for the verified account and only the code issues an app session', async () => {
   const { initializeApp, deleteApp } = await import('firebase/app')
@@ -98,15 +100,31 @@ test('Vercel HTTP routes send and verify codes using the shared Firebase backend
     return response
   }
   const email = `vercel-${Date.now()}@example.com`
-  const registration = { purpose: 'register', email, name: 'Vercel Member', password: 'safe-test-passphrase', role: 'admin' }
+  const registration = { purpose: 'register', email, name: 'Vercel Member', password: passwordForRegistration, role: 'admin' }
   const appCheck = { 'x-firebase-appcheck': 'emulator-attestation' }
   assert.equal((await post('startEmailAuth', registration)).statusCode, 403)
   await assert.rejects(getAuth().getUserByEmail(email), { code: 'auth/user-not-found' })
-  assert.equal((await post('startEmailAuth', { ...registration, password: 'short' }, appCheck)).statusCode, 400)
-  const start = await post('startEmailAuth', registration, appCheck)
+  assert.equal((await post('getRegistrationChallenge', {})).statusCode, 403)
+  const getQuestion = async () => {
+    const result = await post('getRegistrationChallenge', {}, appCheck)
+    assert.equal(result.statusCode, 200)
+    return result.body.data
+  }
+  const wrong = await getQuestion()
+  assert.equal((await post('startEmailAuth', { ...registration, math: { id: wrong.id, answer: '0' } }, appCheck)).statusCode, 409)
+  assert.equal((await post('startEmailAuth', { ...registration, math: answerFor(wrong) }, appCheck)).statusCode, 409)
+  const question = await getQuestion()
+  const math = answerFor(question)
+  assert.equal((await post('startEmailAuth', { ...registration, math, password: 'safe-test-passphrase' }, appCheck)).statusCode, 400)
+  const start = await post('startEmailAuth', { ...registration, math }, appCheck)
   assert.equal(start.statusCode, 200)
   assert.equal(start.body.data.customToken, undefined)
-  assert.equal((await post('startEmailAuth', registration, appCheck)).statusCode, 409)
+  const otherEmail = `replay-${email}`
+  assert.equal((await post('startEmailAuth', { ...registration, email: otherEmail, math }, appCheck)).statusCode, 409)
+  await assert.rejects(getAuth().getUserByEmail(otherEmail), { code: 'auth/user-not-found' })
+  const expired = await getQuestion()
+  await getFirestore().collection('authChallenges').doc(`signup-${expired.id}`).update({ expiresAt: Date.now() - 1 })
+  assert.equal((await post('startEmailAuth', { ...registration, email: otherEmail, math: answerFor(expired) }, appCheck)).statusCode, 409)
   const challengeId = start.body.data.challengeId
   const originalProof = new URLSearchParams(latestLink().hash.slice(1))
   assert.equal(originalProof.get('challenge'), challengeId)
@@ -191,7 +209,7 @@ test('registration and password sign-in enforce server-side attempt limits', asy
     firebaseWebKey: process.env.FIREBASE_WEB_API_KEY, emailFrom: process.env.AUTH_EMAIL_FROM,
   })
   const email = `limit-${Date.now()}@example.com`
-  const password = 'safe-test-passphrase'
+  const password = passwordForRegistration
   const registration = { data: { purpose: 'register', email, password, name: 'Test Member' }, rawRequest: { ip: '127.0.0.10' } }
   for (let attempt = 0; attempt < 20; attempt++) {
     await assert.rejects(handlers.startEmailAuth(registration), { code: 'permission-denied' })
@@ -213,7 +231,8 @@ after(async () => {
 
 test('registration, resend and concurrent verification enforce the full server flow', async () => {
   const email = `flow-${Date.now()}@example.com`
-  const challenge = await startEmailAuth.run(request({ purpose: 'register', email, name: 'Test Member', password: 'safe-test-passphrase' }))
+  const math = answerFor(await getRegistrationChallenge.run(request({})))
+  const challenge = await startEmailAuth.run(request({ purpose: 'register', email, name: 'Test Member', password: passwordForRegistration, math }))
   assert.equal(challenge.customToken, undefined)
   assert.equal(emails.at(-1).to[0], email)
   assert.equal((await getAuth().getUserByEmail(email)).emailVerified, false)
@@ -244,7 +263,7 @@ test('registration, resend and concurrent verification enforce the full server f
 
   await getFirestore().collection('authChallengeOwners').doc(account.uid).update({ resendAfter: 0 })
   await assert.rejects(startEmailAuth.run(request({ purpose: 'login', email, password: 'incorrect-password' })))
-  const next = await startEmailAuth.run(request({ purpose: 'login', email, password: 'safe-test-passphrase' }))
+  const next = await startEmailAuth.run(request({ purpose: 'login', email, password: passwordForRegistration }))
   assert.notEqual(next.challengeId, challenge.challengeId)
   assert.equal(next.customToken, undefined)
   assert.ok((await verifyEmailAuthCode.run(request({ challengeId: next.challengeId, code: latestCode() }))).customToken)
@@ -255,7 +274,8 @@ test('delivery failure cannot create a usable verification challenge', async () 
   globalThis.fetch = async (input, init) => String(input).startsWith('https://api.resend.com') ? new Response('{}', { status: 503 }) : intercept(input, init)
   try {
     const email = `failed-${Date.now()}@example.com`
-    await assert.rejects(startEmailAuth.run(request({ purpose: 'register', email, name: 'Test Member', password: 'safe-test-passphrase' })))
+    const math = answerFor(await getRegistrationChallenge.run(request({})))
+    await assert.rejects(startEmailAuth.run(request({ purpose: 'register', email, name: 'Test Member', password: passwordForRegistration, math })))
     const account = await getAuth().getUserByEmail(email)
     const pointer = (await getFirestore().collection('authChallengeOwners').doc(account.uid).get()).data()
     assert.equal((await getFirestore().collection('authChallenges').doc(pointer.challengeId).get()).data().emailSent, false)

@@ -28,6 +28,7 @@ function callable(action) {
   })
 }
 
+export const getRegistrationChallenge = callable('getRegistrationChallenge')
 export const startEmailAuth = callable('startEmailAuth')
 export const startGoogleEmailAuth = callable('startGoogleEmailAuth')
 export const resendEmailAuthCode = callable('resendEmailAuthCode')

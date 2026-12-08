@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { canResend, CODE_LIFETIME_MS, createChallengeId, createCode, digest, nextRateLimit, normalizeEmail, RESEND_DELAY_MS, SESSION_LIFETIME_SECONDS, validateStart, verifyChallenge } from './otp.js'
 import { isVerifiedSession, sessionRef } from './session.js'
 
@@ -87,6 +88,37 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     }
   }
 
+  const getRegistrationChallenge = async request => {
+    await rateLimit(request, 'registration-question')
+    await requireRegistrationApp(request)
+    const id = createChallengeId()
+    const left = randomInt(2, 10)
+    const right = randomInt(2, 10)
+    const expiresAt = Date.now() + CODE_LIFETIME_MS
+    await challengeRef(`signup-${id}`).create({
+      answerHash: digest(otpSecret, `signup:${id}:${left + right}`),
+      expiresAt,
+      deleteAfter: new Date(expiresAt),
+    })
+    return { id, left, right, expiresAt }
+  }
+
+  async function checkRegistrationAnswer(data) {
+    const { id, answer } = data?.math ?? {}
+    const invalidAnswer = () => new AuthError('failed-precondition', 'The answer is incorrect or the question has expired. Try the new question.')
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(id)
+      || typeof answer !== 'string' || !/^\d{1,2}$/.test(answer)) throw invalidAnswer()
+    const ref = challengeRef(`signup-${id}`)
+    const accepted = await db.runTransaction(async transaction => {
+      const question = (await transaction.get(ref)).data()
+      if (!question) return false
+      transaction.delete(ref)
+      return question.expiresAt > Date.now()
+        && question.answerHash === digest(otpSecret, `signup:${id}:${Number(answer)}`)
+    })
+    if (!accepted) throw invalidAnswer()
+  }
+
   function identityRequest(action, data) {
     return fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${action}?key=${encodeURIComponent(firebaseWebKey)}`, {
       method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json' },
@@ -105,11 +137,14 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
 
   const startEmailAuth = async request => {
     const input = validateStart(request.data)
-    if (!input) throw new AuthError('invalid-argument', 'Check your details. New passwords need 12–128 characters and names need 2–80 characters.')
+    if (!input) throw new AuthError('invalid-argument', request.data?.purpose === 'register'
+      ? 'Use a name with 2–80 characters and a password with 12–128 characters, including uppercase, lowercase, a number, and a special character.'
+      : 'Check your email and password.')
     let account
     if (input.purpose === 'register') {
       await rateLimit(request, 'register')
       await requireRegistrationApp(request)
+      await checkRegistrationAnswer(request.data)
       await rateLimit(request, 'register-email', [[`email:register:${input.email}`, 4]])
       try {
         account = await adminAuth.createUser({ email: input.email, password: input.password, displayName: input.name, emailVerified: false })
@@ -275,5 +310,5 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     return { signedOut: true }
   }
 
-  return { startEmailAuth, startGoogleEmailAuth, resendEmailAuthCode, verifyEmailAuthCode, requestPasswordReset, endSession }
+  return { getRegistrationChallenge, startEmailAuth, startGoogleEmailAuth, resendEmailAuthCode, verifyEmailAuthCode, requestPasswordReset, endSession }
 }

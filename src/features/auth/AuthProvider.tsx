@@ -3,7 +3,7 @@ import { onIdTokenChanged, signOut } from 'firebase/auth'
 import { doc, getDocFromServer } from 'firebase/firestore'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { auth, db, isDemoAuthEnabled } from '../../firebase/firebase.config'
-import { authService, type AuthChallenge } from './auth.service'
+import { authService, type AuthChallenge, type RegistrationAnswer } from './auth.service'
 
 interface AuthIdentity { id: string; name: string; email: string }
 interface AuthContextValue {
@@ -11,7 +11,7 @@ interface AuthContextValue {
   loading: boolean
   loginWithGoogle: () => Promise<AuthChallenge & { email: string }>
   login: (email: string, password: string) => Promise<AuthChallenge | null>
-  register: (name: string, email: string, password: string) => Promise<AuthChallenge>
+  register: (name: string, email: string, password: string, math: RegistrationAnswer) => Promise<AuthChallenge>
   verifyCode: (challengeId: string, code: string) => Promise<void>
   resendCode: (challengeId: string) => Promise<AuthChallenge>
   logout: () => Promise<void>
@@ -81,9 +81,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     return authService.login(email.trim().toLowerCase(), password)
   }
-  const register = async (name: string, email: string, password: string) => {
+  const register = async (name: string, email: string, password: string, math: RegistrationAnswer) => {
     if (isDemoAuthEnabled) throw new Error('Email registration requires the configured authentication server. Local demo mode supports only the sample account.')
-    return authService.register(name.trim(), email.trim().toLowerCase(), password)
+    return authService.register(name.trim(), email.trim().toLowerCase(), password, math)
   }
   const verifyCode = async (challengeId: string, code: string) => { await authService.verify(challengeId, code) }
   const logout = async () => {

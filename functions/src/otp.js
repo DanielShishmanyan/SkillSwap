@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { isRegistrationPassword } from './password-policy.js'
 
 export const CODE_LIFETIME_MS = 10 * 60 * 1000
 export const RESEND_DELAY_MS = 60 * 1000
@@ -49,6 +50,6 @@ export function validateStart(data) {
   const password = typeof data.password === 'string' ? data.password : ''
   const name = typeof data.name === 'string' ? data.name.trim() : ''
   if (!email || password.length > 128 || !password.length) return null
-  if (data.purpose === 'register' && (password.length < 12 || name.length < 2 || name.length > 80)) return null
+  if (data.purpose === 'register' && (!isRegistrationPassword(password) || name.length < 2 || name.length > 80)) return null
   return { purpose: data.purpose, email, password, name }
 }

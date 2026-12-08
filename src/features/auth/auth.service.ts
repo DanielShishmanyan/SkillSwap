@@ -4,6 +4,8 @@ import { browserSessionPersistence, getAuth, GoogleAuthProvider, inMemoryPersist
 import { appCheck, auth, firebaseApp } from '../../firebase/firebase.config'
 
 export interface AuthChallenge { challengeId: string; expiresAt: number; resendAfter: number }
+export interface RegistrationQuestion { id: string; left: number; right: number; expiresAt: number }
+export interface RegistrationAnswer { id: string; answer: string }
 const requireAuth = () => {
   if (!auth || !firebaseApp) throw new Error('Secure sign-in is not configured yet.')
   return auth
@@ -58,8 +60,11 @@ export const authService = {
     }
   },
   login(email: string, password: string) { return call<AuthChallenge>('startEmailAuth', { purpose: 'login', email, password }) },
-  async register(name: string, email: string, password: string) {
-    return call<AuthChallenge>('startEmailAuth', { purpose: 'register', name, email, password }, await registrationHeaders())
+  async getRegistrationChallenge() {
+    return call<RegistrationQuestion>('getRegistrationChallenge', {}, await registrationHeaders())
+  },
+  async register(name: string, email: string, password: string, math: RegistrationAnswer) {
+    return call<AuthChallenge>('startEmailAuth', { purpose: 'register', name, email, password, math }, await registrationHeaders())
   },
   resend(challengeId: string) { return call<AuthChallenge>('resendEmailAuthCode', { challengeId }) },
   verify(challengeId: string, code: string) { return completeVerification({ challengeId, code }) },

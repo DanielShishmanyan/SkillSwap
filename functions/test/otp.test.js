@@ -76,7 +76,7 @@ test('rate limits cannot reset before the window ends', () => {
 })
 
 test('registration validates password and identity boundaries, login supports existing passwords', () => {
-  const valid = { purpose: 'register', email: ' Person@example.com ', name: ' Person ', password: 'long safe passphrase' }
+  const valid = { purpose: 'register', email: ' Person@example.com ', name: ' Person ', password: 'Long safe passphrase1!' }
   assert.equal(validateStart(valid).email, 'person@example.com')
   for (const update of [{ password: 'short' }, { password: 'x'.repeat(129) }, { email: 'not-an-email' }, { name: 'x' }, { name: 'x'.repeat(81) }, { purpose: 'admin' }]) {
     assert.equal(validateStart({ ...valid, ...update }), null)
