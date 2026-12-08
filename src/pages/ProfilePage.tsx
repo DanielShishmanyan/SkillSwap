@@ -1,8 +1,13 @@
-import { Edit3, Save, Sparkles, X } from 'lucide-react'
+import { useMutation } from '@tanstack/react-query'
+import { Edit3, Save, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { useAppStore } from '../app/app-store.context'
 import { ProfileAchievements, ProfileAvailability, ProfileHero, ProfileSkills } from '../components/users/ProfileSections'
+import { useAuth } from '../features/auth/AuthProvider'
+import { authErrorMessage } from '../features/auth/auth-errors'
+import { authService } from '../features/auth/auth.service'
+import { isDemoAuthEnabled } from '../firebase/firebase.config'
 import { levelProgress } from '../features/gamification/gamification.service'
 
 export function ProfilePage() {
@@ -41,8 +46,25 @@ export function ProfilePage() {
       <aside className="profile-sidebar">
         <section className="profile-section profile-growth"><h2><Sparkles size={17} />A little growth, every day</h2><div><strong>Level {currentUser.level}</strong><span>{currentUser.xp} total XP</span></div><progress max={progress.required} value={progress.current} aria-label="Progress toward your next level" /><p>{progress.required - progress.current} XP to Level {currentUser.level + 1}</p></section>
         <ProfileAvailability user={currentUser} />
+        {!isDemoAuthEnabled && <AccountSecurity />}
         <ProfileAchievements user={currentUser} own />
       </aside>
     </div>
   </div></main>
+}
+
+function AccountSecurity() {
+  const { user } = useAuth()
+  const sessions = useMutation({ mutationFn: authService.endOtherSessions })
+  return <section className="profile-section" aria-labelledby="profile-security">
+    <h2 id="profile-security"><ShieldCheck size={18} aria-hidden="true" />Account security</h2>
+    <p className="mt-3 text-sm font-semibold text-ink">Email verified</p>
+    <p className="mt-1 break-all text-sm text-muted">{user?.email}</p>
+    <p className="mb-3 mt-4 text-sm text-muted" id="profile-session-description">Keep this session and sign out everywhere else.</p>
+    <button className="profile-secondary" type="button" disabled={sessions.isPending} aria-describedby="profile-session-description" onClick={() => sessions.mutate()}>
+      {sessions.isPending ? 'Signing out…' : 'Sign out other sessions'}
+    </button>
+    {sessions.isSuccess && <p className="mt-3 text-sm text-brand-700" role="status">{sessions.data.revoked > 0 ? 'Your other sessions were signed out.' : 'You have no other active sessions.'}</p>}
+    {sessions.isError && <p className="mt-3 text-sm text-red-700" role="alert">{authErrorMessage(sessions.error)}</p>}
+  </section>
 }

@@ -13,6 +13,8 @@
 
 В „My profile“ промените в биографията и местоположението се записват във Firestore. Старите локални текстове се показват на собственика до първото им записване във Firestore.
 
+В „Account security“ потребителят вижда потвърдения си имейл и може да прекрати останалите активни сесии. Сървърът проверява текущата сесия и отнема само другите сесии на същия акаунт. Текущата сесия остава активна.
+
 ## Vercel backend (Firebase Spark)
 
 The frontend uses same-origin Vercel endpoints under `/api/auth/` for registration, password and Google sign-in, email verification, password reset and sign-out. Google sign-in runs in an isolated, memory-only Firebase app. The backend verifies the Google ID token and sends a code to the verified address. The main app session is issued after the email challenge is completed.

@@ -70,6 +70,12 @@ export const authService = {
   verify(challengeId: string, code: string) { return completeVerification({ challengeId, code }) },
   verifyLink(challengeId: string, linkToken: string) { return completeVerification({ challengeId, linkToken }) },
   requestPasswordReset(email: string) { return call<{ accepted: boolean }>('requestPasswordReset', { email }) },
+  async endOtherSessions() {
+    const user = requireAuth().currentUser
+    if (!user) throw new Error('Sign in again to manage your sessions.')
+    const token = await user.getIdToken()
+    return call<{ revoked: number }>('endOtherSessions', {}, { Authorization: `Bearer ${token}` })
+  },
   async logout() {
     const firebaseAuth = requireAuth()
     if (firebaseAuth.currentUser) {

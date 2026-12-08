@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { onIdTokenChanged, signOut } from 'firebase/auth'
-import { doc, getDocFromServer } from 'firebase/firestore'
+import { doc, getDocFromServer, onSnapshot, type Unsubscribe } from 'firebase/firestore'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { auth, db, isDemoAuthEnabled } from '../../firebase/firebase.config'
 import { authService, type AuthChallenge, type RegistrationAnswer } from './auth.service'
@@ -35,9 +35,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const firestore = db
     let generation = 0
     let expiryTimer: ReturnType<typeof setTimeout> | undefined
+    let stopWatchingSession: Unsubscribe | undefined
     const unsubscribe = onIdTokenChanged(firebaseAuth, async firebaseUser => {
       const current = ++generation
       clearTimeout(expiryTimer)
+      stopWatchingSession?.()
       if (!firebaseUser) { setUser(null); setLoading(false); return }
       try {
         const token = await firebaseUser.getIdTokenResult()
@@ -55,7 +57,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await signOut(firebaseAuth).catch(() => undefined)
           return
         }
-        const session = await getDocFromServer(doc(firestore, 'authSessions', sessionId))
+        const sessionDocument = doc(firestore, 'authSessions', sessionId)
+        const session = await getDocFromServer(sessionDocument)
         if (current !== generation) return
         if (session.data()?.uid !== firebaseUser.uid) {
           setUser(null); setLoading(false)
@@ -65,11 +68,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser({ id: firebaseUser.uid, name: firebaseUser.displayName ?? 'SkillSwap member', email: firebaseUser.email ?? '' })
         setLoading(false)
         expiryTimer = setTimeout(() => { setUser(null); void signOut(firebaseAuth).catch(() => undefined) }, Math.max(0, expiresIn - (Date.now() - now)))
+        const handleRevocation = () => {
+          if (current !== generation) return
+          setUser(null)
+          void signOut(firebaseAuth).catch(() => undefined)
+        }
+        stopWatchingSession = onSnapshot(sessionDocument, { includeMetadataChanges: true }, snapshot => {
+          if (!snapshot.metadata.fromCache && snapshot.data()?.uid !== firebaseUser.uid) handleRevocation()
+        }, error => {
+          if (error.code === 'permission-denied' || error.code === 'unauthenticated') handleRevocation()
+        })
       } catch {
         if (current === generation) { setUser(null); setLoading(false); await signOut(firebaseAuth).catch(() => undefined) }
       }
     })
-    return () => { generation++; unsubscribe(); clearTimeout(expiryTimer) }
+    return () => { generation++; unsubscribe(); stopWatchingSession?.(); clearTimeout(expiryTimer) }
   }, [])
 
   const login = async (email: string, password: string) => {

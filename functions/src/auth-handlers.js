@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { canResend, CODE_LIFETIME_MS, createChallengeId, createCode, digest, nextRateLimit, normalizeEmail, RESEND_DELAY_MS, SESSION_LIFETIME_SECONDS, validateStart, verifyChallenge } from './otp.js'
-import { isVerifiedSession, sessionRef } from './session.js'
+import { isActiveSession, isVerifiedSession, sessionRef } from './session.js'
 
 export class AuthError extends Error {
   constructor(code, message) {
@@ -297,18 +297,40 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     return { accepted: true }
   }
 
-  const endSession = async request => {
+  async function requestIdentity(request, checkRevoked = false) {
     const token = request.authorization
-    let identity = request.auth?.token
-    if (!identity && typeof token === 'string' && token.startsWith('Bearer ') && token.length <= 10000) {
-      try { identity = await adminAuth.verifyIdToken(token.slice(7)) }
-      catch (error) {
-        if (!['auth/argument-error', 'auth/id-token-expired', 'auth/invalid-id-token'].includes(error.code)) throw error
-      }
+    if (request.auth?.token) return request.auth.token
+    if (typeof token !== 'string' || !token.startsWith('Bearer ') || token.length > 10000) return null
+    try { return await adminAuth.verifyIdToken(token.slice(7), checkRevoked) }
+    catch (error) {
+      if (!['auth/argument-error', 'auth/id-token-expired', 'auth/invalid-id-token', 'auth/id-token-revoked', 'auth/user-disabled', 'auth/user-not-found'].includes(error.code)) throw error
+      return null
     }
+  }
+
+  const endSession = async request => {
+    const identity = await requestIdentity(request)
     if (isVerifiedSession(identity)) await sessionRef(db, identity.session_id).delete()
     return { signedOut: true }
   }
 
-  return { getRegistrationChallenge, startEmailAuth, startGoogleEmailAuth, resendEmailAuthCode, verifyEmailAuthCode, requestPasswordReset, endSession }
+  const endOtherSessions = async request => {
+    const identity = await requestIdentity(request, true)
+    if (!isVerifiedSession(identity)) throw new AuthError('unauthenticated', 'Sign in and verify your email to continue.')
+    await rateLimit(request, 'end-other-sessions', [[`uid:end-other-sessions:${identity.uid}`, 5]])
+    const currentSession = sessionRef(db, identity.session_id)
+    const sessionsForAccount = db.collection('authSessions').where('uid', '==', identity.uid)
+    const revoked = await db.runTransaction(async transaction => {
+      const current = await transaction.get(currentSession)
+      const now = Date.now()
+      if (!isActiveSession(current.data(), identity.uid, now)) throw new AuthError('unauthenticated', 'Sign in again to continue.')
+      const sessions = await transaction.get(sessionsForAccount)
+      const others = sessions.docs.filter(session => session.id !== current.id && isActiveSession(session.data(), identity.uid, now))
+      for (const session of others) transaction.delete(session.ref)
+      return others.length
+    })
+    return { revoked }
+  }
+
+  return { getRegistrationChallenge, startEmailAuth, startGoogleEmailAuth, resendEmailAuthCode, verifyEmailAuthCode, requestPasswordReset, endSession, endOtherSessions }
 }

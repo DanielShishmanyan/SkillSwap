@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { after, before, test } from 'node:test'
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing'
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore'
+import { deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore'
 import { ref, uploadBytes } from 'firebase/storage'
 
 let environment
@@ -77,7 +77,7 @@ test('only verified participants can read a booking and all client writes are de
   await assertFails(updateDoc(doc(alice, 'conversations/shared'), { participantIds: ['alice', 'outsider'] }))
 })
 
-test('revoking a session blocks the same verified claims in Firestore and Storage', async () => {
+test('revoking a session notifies its client and blocks Firestore and Storage', { timeout: 15000 }, async () => {
   const id = sessionId('logout')
   const active = environment.authenticatedContext('logout', { ...verified, session_id: id })
   const booking = doc(active.firestore(), 'sessionBookings/logout')
@@ -89,9 +89,23 @@ test('revoking a session blocks the same verified claims in Firestore and Storag
   await assertFails(deleteDoc(doc(active.firestore(), 'authSessions', id)))
   const alice = environment.authenticatedContext('alice', verified).firestore()
   await assertFails(getDoc(doc(alice, 'authSessions', id)))
-  await environment.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), 'authSessions', id)))
-  await assertFails(getDoc(booking))
-  await assertFails(upload())
+  const ready = Promise.withResolvers()
+  const revoked = Promise.withResolvers()
+  const unsubscribe = onSnapshot(doc(active.firestore(), 'authSessions', id), { includeMetadataChanges: true }, snapshot => {
+    if (snapshot.metadata.fromCache) return
+    if (snapshot.exists()) ready.resolve()
+    else revoked.resolve()
+  }, error => {
+    ready.reject(error)
+    revoked.resolve(error)
+  })
+  try {
+    await ready.promise
+    await environment.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), 'authSessions', id)))
+    assert.equal(await revoked.promise, undefined)
+    await assertFails(getDoc(booking))
+    await assertFails(upload())
+  } finally { unsubscribe() }
 })
 
 test('Google sign-ins cannot access Firebase resources until a code-verified session is issued', async () => {
