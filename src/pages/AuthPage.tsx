@@ -109,14 +109,23 @@ export function AuthPage({ register = false }: { register?: boolean }) {
         <form className={isAppCheckConfigured ? 'mt-6' : 'mt-8'} onSubmit={handleSubmit(submit)} noValidate>
           {register && <Field label="Full name" error={errors.name?.message}><input className="field" autoComplete="name" placeholder="Your full name" {...field('name')} /></Field>}
           <Field label="Email address" error={errors.email?.message} className={register ? 'mt-5' : ''}><input className="field" type="email" autoComplete="email" placeholder="you@example.com" {...field('email')} /></Field>
-          <Field label="Password" error={errors.password?.message} className="mt-5"><div className="relative"><input className="field pr-11" type={showPassword ? 'text' : 'password'} autoComplete={register ? 'new-password' : 'current-password'} placeholder={register ? 'At least 12 characters' : 'Your password'} maxLength={128} {...field('password')} /><button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-1 top-1 grid size-9 place-items-center rounded-md text-muted hover:bg-slate-100" aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={18}/> : <Eye size={18}/>}</button></div></Field>
+          <div className="mt-5">
+            <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <label className="label !mb-0" htmlFor="auth-password">Password</label>
+              {!register && <Link className="text-sm font-bold text-brand-700 underline underline-offset-2 hover:text-brand-600" to="/forgot-password">Forgot your password?</Link>}
+            </div>
+            <div className="relative">
+              <input id="auth-password" className="field pr-11" type={showPassword ? 'text' : 'password'} autoComplete={register ? 'new-password' : 'current-password'} placeholder={register ? 'At least 12 characters' : 'Your password'} maxLength={128} aria-invalid={Boolean(errors.password)} aria-describedby={errors.password ? 'auth-password-error' : undefined} {...field('password')} />
+              <button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-1 top-1 grid size-9 place-items-center rounded-md text-muted hover:bg-slate-100" aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={18}/> : <Eye size={18}/>}</button>
+            </div>
+            {errors.password && <p id="auth-password-error" className="mt-1.5 text-xs font-semibold text-red-600">{errors.password.message}</p>}
+          </div>
           {register && <Field label="Confirm password" error={errors.confirmPassword?.message} className="mt-5"><input className="field" type={showPassword ? 'text' : 'password'} autoComplete="new-password" placeholder="Repeat your password" {...field('confirmPassword', { deps: ['password'] })} /></Field>}
           {serverError && <div className="mt-5 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700" role="alert">{serverError}</div>}
           <Button className="auth-submit mt-6 w-full" type="submit" loading={isSubmitting} disabled={loading || isSubmitting || googleLoading || !canSubmitEmail}>{isDemoAuthEnabled ? 'Sign in to demo' : 'Continue with email code'}<ArrowRight size={17}/></Button>
           {isFirebaseConfigured && <p className="mt-3 text-center text-xs leading-5 text-muted">{register ? 'We’ll email you a confirmation link and a code.' : 'We’ll email you a code to complete sign-in.'}</p>}
           {!canSubmitEmail && <p role="status" className="mt-4 text-sm leading-6 text-muted">{register ? 'Registration is temporarily unavailable.' : 'Email sign-in is temporarily unavailable.'}</p>}
         </form>
-        {!register && isFirebaseConfigured && <Link className="mt-4 block text-center text-sm font-bold text-brand-700 hover:text-brand-600" to="/forgot-password">Forgot your password?</Link>}
         {isDemoAuthEnabled && !register && <div className="auth-demo mt-5 rounded-xl p-4 text-sm"><p className="font-bold text-brand-700">Local demo · no email verification</p><p className="mt-1 text-muted"><span className="font-semibold">mila@skillswap.dev</span> · password: <span className="font-semibold">skillswap</span></p></div>}
         <p className="mt-7 text-center text-sm text-muted">{register ? 'Already have an account?' : 'New to SkillSwap?'} <Link className="font-bold text-brand-700 hover:text-brand-600" to={register ? '/login' : '/register'}>{register ? 'Sign in' : 'Create an account'}</Link></p>
       </section>
