@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { after, before, test } from 'node:test'
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing'
-import { deleteDoc, doc, getDoc, setDoc, updateDoc } from 'firebase/firestore'
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore'
 import { ref, uploadBytes } from 'firebase/storage'
 
 let environment
@@ -16,7 +16,7 @@ before(async () => {
     storage: { rules: await readFile(new URL('../../storage.rules', import.meta.url), 'utf8') },
   })
   await environment.withSecurityRulesDisabled(async context => {
-    await setDoc(doc(context.firestore(), 'users/alice'), { id: 'alice', name: 'Alice', email: 'alice@example.com', ratingAverage: 0, xp: 0 })
+    await setDoc(doc(context.firestore(), 'users/alice'), { id: 'alice', name: 'Alice', email: 'alice@example.com', role: 'member', ratingAverage: 0, xp: 0 })
     await setDoc(doc(context.firestore(), 'authChallenges/secret'), { codeHash: 'private' })
     await setDoc(doc(context.firestore(), 'sessionBookings/shared'), { participantIds: ['alice', 'bob'] })
     await setDoc(doc(context.firestore(), 'conversations/shared'), { participantIds: ['alice', 'bob'] })
@@ -41,6 +41,19 @@ test('fresh code-verified sessions can read profiles, expired and future session
   }
 })
 
+test('only the owner can save profile text and system fields stay server-controlled', async () => {
+  const alice = doc(environment.authenticatedContext('alice', verified).firestore(), 'users/alice')
+  const bob = doc(environment.authenticatedContext('bob', { ...verified, session_id: sessionId('bob') }).firestore(), 'users/alice')
+  const text = { bio: 'I teach Spanish.', location: 'Sofia', profileTextSaved: true, updatedAt: serverTimestamp() }
+  await assertSucceeds(updateDoc(alice, text))
+  assert.equal((await getDoc(alice)).data().bio, text.bio)
+  await assertFails(getDoc(bob))
+  await assertFails(updateDoc(bob, text))
+  for (const change of [{ role: 'admin' }, { email: 'other@example.com' }, { xp: 100 }, { location: 'a'.repeat(121) }]) {
+    await assertFails(updateDoc(alice, { ...text, ...change }))
+  }
+})
+
 test('clients cannot read or write challenges or rate limits even after verification', async () => {
   const db = environment.authenticatedContext('alice', verified).firestore()
   for (const collection of ['authChallenges', 'authRateLimits', 'authChallengeOwners', 'calendarConnections', 'calendarOAuthStates', 'sessionJobs', 'sessionEmails', 'sessionLimits']) {
@@ -56,7 +69,7 @@ test('only verified participants can read a booking and all client writes are de
     await assertFails(setDoc(doc(db, 'sessionBookings/shared'), { participantIds: [uid] }))
   }
   const outsider = environment.authenticatedContext('outsider', { ...verified, session_id: sessionId('outsider') }).firestore()
-  await assertSucceeds(getDoc(doc(outsider, 'users/alice')))
+  await assertFails(getDoc(doc(outsider, 'users/alice')))
   await assertFails(getDoc(doc(outsider, 'sessionBookings/shared')))
   await assertFails(getDoc(doc(outsider, 'conversations/shared')))
   const alice = environment.authenticatedContext('alice', verified).firestore()
@@ -67,16 +80,17 @@ test('only verified participants can read a booking and all client writes are de
 test('revoking a session blocks the same verified claims in Firestore and Storage', async () => {
   const id = sessionId('logout')
   const active = environment.authenticatedContext('logout', { ...verified, session_id: id })
-  const profile = doc(active.firestore(), 'users/alice')
+  const booking = doc(active.firestore(), 'sessionBookings/logout')
+  await environment.withSecurityRulesDisabled(context => setDoc(doc(context.firestore(), 'sessionBookings/logout'), { participantIds: ['logout'] }))
   const avatar = ref(active.storage(), 'avatars/logout/test.png')
   const upload = () => uploadBytes(avatar, new Uint8Array([137, 80, 78, 71]), { contentType: 'image/png' })
-  await assertSucceeds(getDoc(profile))
+  await assertSucceeds(getDoc(booking))
   await assertSucceeds(upload())
   await assertFails(deleteDoc(doc(active.firestore(), 'authSessions', id)))
   const alice = environment.authenticatedContext('alice', verified).firestore()
   await assertFails(getDoc(doc(alice, 'authSessions', id)))
   await environment.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), 'authSessions', id)))
-  await assertFails(getDoc(profile))
+  await assertFails(getDoc(booking))
   await assertFails(upload())
 })
 

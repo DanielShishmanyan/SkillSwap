@@ -7,7 +7,10 @@ export interface AppStoreValue {
   swaps: Swap[]
   lessons: Lesson[]
   conversations: Conversation[]
-  updateProfile: (update: Partial<UserProfile>) => void
+  profileLoading: boolean
+  profileUnavailable: boolean
+  reloadProfile: () => void
+  saveProfileText: (text: Pick<UserProfile, 'bio' | 'location'>) => Promise<void>
   updateSkills: (teaches: TeachableSkill[], learns: LearningSkill[]) => void
   createSwap: (swap: { receiverId: string; requesterOffer: SwapOffer; receiverOffer: SwapOffer; deliveryMode: Swap['deliveryMode']; preferredStartDate?: string; preferredEndDate?: string; requesterMessage?: string }) => void
   counterSwap: (id: string, update: Partial<Pick<Swap, 'requesterOffer' | 'receiverOffer' | 'deliveryMode' | 'preferredStartDate' | 'preferredEndDate' | 'requesterMessage'>>) => void

@@ -81,6 +81,12 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     return { challengeId: id, expiresAt: record.expiresAt, resendAfter: record.resendAfter }
   }
 
+  async function requireRegistrationApp(request) {
+    if (!request.app?.appId && !(await verifyRegistrationApp?.(request.appCheckToken))) {
+      throw new AuthError('permission-denied', 'Security verification failed. Reload the page and try again.')
+    }
+  }
+
   function identityRequest(action, data) {
     return fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${action}?key=${encodeURIComponent(firebaseWebKey)}`, {
       method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json' },
@@ -103,9 +109,7 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     let account
     if (input.purpose === 'register') {
       await rateLimit(request, 'register')
-      if (!request.app?.appId && !(await verifyRegistrationApp?.(request.appCheckToken))) {
-        throw new AuthError('permission-denied', 'Security verification failed. Reload the page and try again.')
-      }
+      await requireRegistrationApp(request)
       await rateLimit(request, 'register-email', [[`email:register:${input.email}`, 4]])
       try {
         account = await adminAuth.createUser({ email: input.email, password: input.password, displayName: input.name, emailVerified: false })
@@ -124,6 +128,7 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
 
   const startGoogleEmailAuth = async request => {
     await rateLimit(request, 'google-start')
+    await requireRegistrationApp(request)
     const token = request.data?.idToken
     if (typeof token !== 'string' || token.length > 8192 || !token) {
       throw new AuthError('unauthenticated', 'Sign in with Google again to request a code.')
@@ -221,9 +226,13 @@ export function createAuthHandlers({ db, adminAuth, otpSecret, resendKey, fireba
     if (!account.emailVerified) await adminAuth.updateUser(account.uid, { emailVerified: true })
     const profile = db.collection('users').doc(account.uid)
     await db.runTransaction(async transaction => {
-      if ((await transaction.get(profile)).exists) return
+      const current = await transaction.get(profile)
+      if (current.exists) {
+        if (current.get('role') !== 'member') transaction.update(profile, { role: 'member' })
+        return
+      }
       const createdAt = new Date()
-      transaction.create(profile, { id: account.uid, name: account.displayName ?? 'SkillSwap member', email: account.email, avatar: '', bio: '', location: '',
+      transaction.create(profile, { id: account.uid, name: account.displayName ?? 'SkillSwap member', email: account.email, role: 'member', avatar: '', bio: '', location: '',
         availability: { days: [], time: '', timezone: 'Europe/Sofia' }, ratingAverage: 0, ratingCount: 0, completedSwaps: 0,
         completedLessons: 0, xp: 0, level: 1, teaches: [], learns: [], achievements: [], createdAt, updatedAt: createdAt })
     })

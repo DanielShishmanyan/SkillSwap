@@ -8,7 +8,7 @@ import { Button } from '../components/ui/Button'
 import { EmailCodeForm } from '../components/auth/EmailCodeForm'
 import { GoogleSignInButton } from '../components/auth/GoogleSignInButton'
 import { useAuth } from '../features/auth/AuthProvider'
-import { isDemoAuthEnabled, isFirebaseConfigured } from '../firebase/firebase.config'
+import { isAppCheckConfigured, isDemoAuthEnabled, isFirebaseConfigured } from '../firebase/firebase.config'
 import { authErrorMessage } from '../features/auth/auth-errors'
 import type { AuthChallenge } from '../features/auth/auth.service'
 
@@ -37,7 +37,7 @@ export function AuthPage({ register = false }: { register?: boolean }) {
   const [googleLoading, setGoogleLoading] = useState(false)
   const [challenge, setChallenge] = useState<AuthChallenge | null>(null)
   const [challengeEmail, setChallengeEmail] = useState('')
-  const canSubmitEmail = isFirebaseConfigured || (isDemoAuthEnabled && !register)
+  const canSubmitEmail = register ? isAppCheckConfigured : isFirebaseConfigured || isDemoAuthEnabled
   const schema = register ? registrationSchema : loginSchema
   const { register: field, handleSubmit, resetField, formState: { errors, isSubmitting } } = useForm<FormValues>({ resolver: zodResolver(schema), mode: 'onChange', reValidateMode: 'onChange', defaultValues: { name: '', email: '', password: '', confirmPassword: '' } })
   const from = (location.state as { from?: unknown } | null)?.from
@@ -104,9 +104,9 @@ export function AuthPage({ register = false }: { register?: boolean }) {
         <p className="auth-card-eyebrow">{register ? 'Make yourself at home' : 'Welcome back'}</p>
         <h1 id="auth-title" className="mt-2 text-3xl font-bold tracking-tight text-ink">{register ? 'Create your account' : 'Your next chapter awaits.'}</h1>
         <p className="mt-3 text-sm leading-6 text-muted">{register ? 'A place to share what you know and discover something new.' : 'Sign in to pick up where you left off.'}</p>
-        {isFirebaseConfigured && <div className="auth-google-section"><GoogleSignInButton loading={googleLoading} disabled={loading || isSubmitting || googleLoading} onClick={() => void continueWithGoogle()} /><p className="auth-google-note">A quick Google sign-in, then a code to your inbox.</p><div className="auth-method-divider"><span>or use your email</span></div></div>}
+        {isAppCheckConfigured && <div className="auth-google-section"><GoogleSignInButton loading={googleLoading} disabled={loading || isSubmitting || googleLoading} onClick={() => void continueWithGoogle()} /><p className="auth-google-note">A quick Google sign-in, then a code to your inbox.</p><div className="auth-method-divider"><span>or use your email</span></div></div>}
         {googleError && <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700" role="alert">{googleError}</div>}
-        <form className={isFirebaseConfigured ? 'mt-6' : 'mt-8'} onSubmit={handleSubmit(submit)} noValidate>
+        <form className={isAppCheckConfigured ? 'mt-6' : 'mt-8'} onSubmit={handleSubmit(submit)} noValidate>
           {register && <Field label="Full name" error={errors.name?.message}><input className="field" autoComplete="name" placeholder="Your full name" {...field('name')} /></Field>}
           <Field label="Email address" error={errors.email?.message} className={register ? 'mt-5' : ''}><input className="field" type="email" autoComplete="email" placeholder="you@example.com" {...field('email')} /></Field>
           <Field label="Password" error={errors.password?.message} className="mt-5"><div className="relative"><input className="field pr-11" type={showPassword ? 'text' : 'password'} autoComplete={register ? 'new-password' : 'current-password'} placeholder={register ? 'At least 12 characters' : 'Your password'} maxLength={128} {...field('password')} /><button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-1 top-1 grid size-9 place-items-center rounded-md text-muted hover:bg-slate-100" aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={18}/> : <Eye size={18}/>}</button></div></Field>
@@ -114,7 +114,7 @@ export function AuthPage({ register = false }: { register?: boolean }) {
           {serverError && <div className="mt-5 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700" role="alert">{serverError}</div>}
           <Button className="auth-submit mt-6 w-full" type="submit" loading={isSubmitting} disabled={loading || isSubmitting || googleLoading || !canSubmitEmail}>{isDemoAuthEnabled ? 'Sign in to demo' : 'Continue with email code'}<ArrowRight size={17}/></Button>
           {isFirebaseConfigured && <p className="mt-3 text-center text-xs leading-5 text-muted">{register ? 'We’ll email you a confirmation link and a code.' : 'We’ll email you a code to complete sign-in.'}</p>}
-          {!canSubmitEmail && <p role="status" className="mt-4 text-sm leading-6 text-muted">Email sign-in is not available yet. Please try again after setup is complete.</p>}
+          {!canSubmitEmail && <p role="status" className="mt-4 text-sm leading-6 text-muted">{register ? 'Registration is temporarily unavailable.' : 'Email sign-in is temporarily unavailable.'}</p>}
         </form>
         {!register && isFirebaseConfigured && <Link className="mt-4 block text-center text-sm font-bold text-brand-700 hover:text-brand-600" to="/forgot-password">Forgot your password?</Link>}
         {isDemoAuthEnabled && !register && <div className="auth-demo mt-5 rounded-xl p-4 text-sm"><p className="font-bold text-brand-700">Local demo · no email verification</p><p className="mt-1 text-muted"><span className="font-semibold">mila@skillswap.dev</span> · password: <span className="font-semibold">skillswap</span></p></div>}

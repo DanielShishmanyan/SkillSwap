@@ -1,5 +1,18 @@
 # Настройка на защитения вход
 
+## Роля и критерии
+
+Регистрацията създава една потребителска роля, `member`. Всеки член може и да предлага умения, и да учи. Сървърът записва ролята при потвърждение на имейла и я задава и на съществуващите профили при следващия им потвърден вход.
+
+| Оценка | Какво може да се провери |
+| --- | --- |
+| 3.00 | Регистрация с име, имейл и парола. Потвърждение с код или линк. След потвърждението профилът се създава във Firestore. Вход и изход от акаунта. |
+| 4.00 | Възстановяване на парола с еднократен линк. Презареждане в същия таб запазва сесията до 12 часа. |
+| 5.00 | Защитените страници изискват потвърдена сесия. Firestore Security Rules разрешават четене и редакция на личния профил само на собственика. App Check с reCAPTCHA и сървърни лимити ограничават автоматизираните заявки за регистрация. |
+| 6.00 | Кодът за вход изтича след 10 минути и се съхранява като HMAC. Грешните опити и повторните изпращания са ограничени. Изходът отнема сървърната сесия. Клиентът може да редактира само разрешените полета в профила. |
+
+В „My profile“ промените в биографията и местоположението се записват във Firestore. Старите локални текстове се показват на собственика до първото им записване във Firestore.
+
 ## Vercel backend (Firebase Spark)
 
 The frontend uses same-origin Vercel endpoints under `/api/auth/` for registration, password and Google sign-in, email verification, password reset and sign-out. Google sign-in runs in an isolated, memory-only Firebase app. The backend verifies the Google ID token and sends a code to the verified address. The main app session is issued after the email challenge is completed.
@@ -17,7 +30,7 @@ Set these Vercel Production environment variables and redeploy:
 
 Enable Email/Password in Firebase Authentication and create the default Firestore database. Add the `APP_URL` hostname to Firebase Authentication → Settings → Authorized domains. Enable Firebase email enumeration protection and set the password policy to require 12–128 characters, including for reset. Keep service-account JSON files out of Git and browser variables.
 
-Vercel routes enforce same-origin JSON requests and transactional IP, email, account, and code-attempt limits. Registration requires a valid App Check token for the configured `VITE_FIREBASE_APP_ID`. Firebase's own public Auth endpoints use Firebase's abuse controls. A direct Firebase credential cannot grant a SkillSwap session. There is a shared limit of 100 verification email attempts per 24-hour window, including failed deliveries. Firebase Authentication sends password reset email using its configured template and quota. The app always displays the same acceptance message for valid addresses within the rate limit. Check Firebase's password reset template/action handler and delivery to a test mailbox before rollout.
+Vercel routes enforce same-origin JSON requests and transactional IP, email, account, and code-attempt limits. Email registration and starting a Google email challenge require a valid App Check token for the configured `VITE_FIREBASE_APP_ID`. Firebase's own public Auth endpoints use Firebase's abuse controls. A direct Firebase credential cannot grant a SkillSwap session. There is a shared limit of 100 verification email attempts per 24-hour window, including failed deliveries. Firebase Authentication sends password reset email using its configured template and quota. The app always displays the same acceptance message for valid addresses within the rate limit. Check Firebase's password reset template/action handler and delivery to a test mailbox before rollout.
 
 Deploy the backend and publish the updated Firestore and Storage rules together. The rules require a revocable `authSessions` record. When prompted, grant Storage Rules permission to read the default Firestore database. Existing Firebase accounts and Firestore profiles are reused. Existing sessions need a fresh sign-in after the update. Add a Firestore TTL policy for `authSessions.expiresAt` to clean up expired sessions.
 
@@ -33,7 +46,7 @@ The `functions/` entry point below remains available as an alternative Firebase 
 
 1. В Firebase Console → Authentication → Sign-in method активирайте Google и запазете настройките.
 2. В Authentication → Settings → Authorized domains добавете `skill-swap-eight-delta.vercel.app`.
-3. Добавете настройките на Firebase Web приложението (`VITE_FIREBASE_*` от `.env.example`) във Vercel → Settings → Environment Variables → Production и направете Redeploy. Vercel проверява App Check при регистрация с имейл и парола. Алтернативните callable функции го изискват за всички операции.
+3. Добавете настройките на Firebase Web приложението (`VITE_FIREBASE_*` от `.env.example`) във Vercel → Settings → Environment Variables → Production и направете Redeploy. Vercel проверява App Check при регистрация с имейл и парола и при заявка за код след вход с Google. Алтернативните callable функции го изискват за всички операции.
 4. Публикувайте обновените правила с `firebase deploy --project skillswap-ba92b --only firestore:rules,storage`, ако услугите са активирани в проекта.
 
 След входа с Google се изпраща код чрез Resend. Достъпът до приложението изисква проверен код както за Google, така и за вход с парола. Сесията изтича след 12 часа.
@@ -115,6 +128,6 @@ firebase emulators:exec --only auth,firestore,storage --project demo-skillswap-a
 
 Проверката на production зависимостите с `npm audit --omit=dev` не отчита известни уязвимости. Пълният audit на клиента все още отчита 7 предупреждения в инструментите за разработка на Tailwind 3 (braces/postcss-selector-parser); автоматичното предложено решение преминава към Tailwind 4 и изисква отделна миграция. Override за `@grpc/grpc-js` използва поправената версия вместо уязвимата зависимост на Firebase.
 
-Останалият `AppStore` продължава да използва демонстрационни профили/сделки и локални данни. Тази промяна защитава Firebase автентикацията и достъпа до Firebase ресурси; не мигрира целия бизнес слой към Firestore.
+Каталогът с демонстрационни профили, уменията и локалните сделки използват данните в `AppStore`. Името, имейлът, ролята и редактираният текст на личния профил се съхраняват във Firestore.
 
 API справки: [Firebase callable functions](https://firebase.google.com/docs/functions/callable), [Resend Send Email](https://resend.com/docs/api-reference/emails/send-email).

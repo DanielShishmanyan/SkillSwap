@@ -7,7 +7,7 @@ export interface LearningSkill extends Skill { desiredLevel?: 1 | 2 | 3 | 4 | 5 
 export interface Availability { days: string[]; time: string; timezone: string }
 export interface Achievement { id: string; name: string; description: string; icon: string; unlocked: boolean }
 export interface UserProfile {
-  id: string; name: string; email: string; avatar: string; bio: string; location: string; availability: Availability;
+  id: string; name: string; email: string; avatar: string; profileTextSaved?: boolean; bio: string; location: string; availability: Availability;
   ratingAverage: number; ratingCount: number; completedSwaps: number; completedLessons: number; xp: number; level: number;
   teaches: TeachableSkill[]; learns: LearningSkill[]; achievements: Achievement[]; availableNow?: boolean;
 }

@@ -58,6 +58,7 @@ test('Google credentials request a code for the verified account and only the co
       emailFrom: process.env.AUTH_EMAIL_FROM,
     })
     await assert.rejects(handlers.startGoogleEmailAuth(request({ idToken: 'invalid-token' })))
+    await assert.rejects(handlers.startGoogleEmailAuth({ ...request({ idToken }), app: undefined }), { code: 'permission-denied' })
     const challenge = await handlers.startGoogleEmailAuth(request({ idToken, email: 'other-person@example.com' }))
     assert.equal(challenge.email, email)
     assert.equal(challenge.customToken, undefined)
@@ -97,7 +98,7 @@ test('Vercel HTTP routes send and verify codes using the shared Firebase backend
     return response
   }
   const email = `vercel-${Date.now()}@example.com`
-  const registration = { purpose: 'register', email, name: 'Vercel Member', password: 'safe-test-passphrase' }
+  const registration = { purpose: 'register', email, name: 'Vercel Member', password: 'safe-test-passphrase', role: 'admin' }
   const appCheck = { 'x-firebase-appcheck': 'emulator-attestation' }
   assert.equal((await post('startEmailAuth', registration)).statusCode, 403)
   await assert.rejects(getAuth().getUserByEmail(email), { code: 'auth/user-not-found' })
@@ -131,6 +132,9 @@ test('Vercel HTTP routes send and verify codes using the shared Firebase backend
     const auth = clientAuth(app)
     connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings: true })
     const { user } = await signInWithCustomToken(auth, verified.body.data.customToken)
+    const profile = (await getFirestore().collection('users').doc(user.uid).get()).data()
+    assert.equal(profile.role, 'member')
+    assert.equal(profile.email, email)
     const { claims, token } = await user.getIdTokenResult()
     const session = getFirestore().collection('authSessions').doc(claims.session_id)
     assert.equal((await session.get()).data().uid, user.uid)

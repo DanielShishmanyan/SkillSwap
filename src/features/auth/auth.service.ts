@@ -32,9 +32,16 @@ async function completeVerification(proof: { challengeId: string; code?: string;
   return signInWithCustomToken(firebaseAuth, customToken)
 }
 
+async function registrationHeaders() {
+  if (!appCheck) throw new Error('Registration security is temporarily unavailable.')
+  const { token } = await getToken(appCheck).catch(() => { throw new Error('Security verification failed. Reload the page and try again.') })
+  return { 'X-Firebase-AppCheck': token }
+}
+
 export const authService = {
   async loginWithGoogle() {
     requireAuth()
+    if (!appCheck) throw new Error('Google sign-in security is temporarily unavailable.')
     // Keep the Google-only credential out of the app's authenticated session.
     const temporaryApp = getApps().find(app => app.name === 'google-verification')
       || initializeApp(firebaseApp!.options, 'google-verification')
@@ -45,16 +52,14 @@ export const authService = {
     try {
       const result = await signInWithPopup(temporaryAuth, provider)
       const idToken = await result.user.getIdToken()
-      return await call<AuthChallenge & { email: string }>('startGoogleEmailAuth', { idToken })
+      return await call<AuthChallenge & { email: string }>('startGoogleEmailAuth', { idToken }, await registrationHeaders())
     } finally {
       await signOut(temporaryAuth)
     }
   },
   login(email: string, password: string) { return call<AuthChallenge>('startEmailAuth', { purpose: 'login', email, password }) },
   async register(name: string, email: string, password: string) {
-    if (!appCheck) throw new Error('Registration security is temporarily unavailable.')
-    const { token } = await getToken(appCheck).catch(() => { throw new Error('Security verification failed. Reload the page and try again.') })
-    return call<AuthChallenge>('startEmailAuth', { purpose: 'register', name, email, password }, { 'X-Firebase-AppCheck': token })
+    return call<AuthChallenge>('startEmailAuth', { purpose: 'register', name, email, password }, await registrationHeaders())
   },
   resend(challengeId: string) { return call<AuthChallenge>('resendEmailAuthCode', { challengeId }) },
   verify(challengeId: string, code: string) { return completeVerification({ challengeId, code }) },

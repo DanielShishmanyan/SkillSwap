@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   demoConversations,
   demoLessons,
@@ -8,6 +9,8 @@ import {
 import { useAuth } from "../features/auth/AuthProvider";
 import { achievementsFor } from "../features/gamification/gamification.service";
 import { createSwapSessions } from "../features/swaps/swaps.utils";
+import { usersService } from "../features/users/users.service";
+import { isDemoAuthEnabled } from "../firebase/firebase.config";
 import type {
   Conversation,
   LearningSkill,
@@ -63,13 +66,22 @@ const createBlankProfile = (identity: {
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
   const { user: authenticatedUser } = useAuth();
+  const uid = authenticatedUser?.id;
   const [users, setUsers] = useState(() => {
     const profiles = readProfiles().filter(
-      (profile) => !demoUsers.some((demo) => demo.id === profile.id),
+      (profile) => (isDemoAuthEnabled && profile.id === uid)
+        || !demoUsers.some((demo) => demo.id === profile.id),
     );
-    return [...demoUsers, ...profiles];
+    return [...demoUsers.filter((demo) => !profiles.some((profile) => profile.id === demo.id)), ...profiles];
   });
-  const uid = authenticatedUser?.id;
+  const queryClient = useQueryClient();
+  const profileKey = ["own-profile", uid] as const;
+  const usesCloudProfile = Boolean(uid && !isDemoAuthEnabled);
+  const profileQuery = useQuery({
+    queryKey: profileKey,
+    queryFn: ({ queryKey: [, id] }) => usersService.getOwn(id!),
+    enabled: usesCloudProfile,
+  });
   const [swaps, setSwaps] = useState(() =>
     demoSwaps.filter((swap) => swap.requesterId === uid || swap.receiverId === uid),
   );
@@ -84,7 +96,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       (stored) => !demoConversations.some((demo) => demo.id === stored.id),
     ),
   ].filter(belongsToAccount));
-  const currentUser = authenticatedUser
+  const localProfile = authenticatedUser
     ? (users.find((profile) => profile.id === authenticatedUser.id) ??
       createBlankProfile(authenticatedUser))
     : createBlankProfile({
@@ -92,6 +104,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         name: "SkillSwap member",
         email: "",
       });
+  const savedProfile = profileQuery.data;
+  const currentUser = savedProfile
+    ? {
+        ...localProfile,
+        name: savedProfile.name,
+        email: savedProfile.email,
+        avatar: savedProfile.avatar || localProfile.avatar,
+        bio: savedProfile.profileTextSaved ? savedProfile.bio : savedProfile.bio || localProfile.bio,
+        location: savedProfile.profileTextSaved ? savedProfile.location : savedProfile.location || localProfile.location,
+      }
+    : localProfile;
   const persistConversations = (items: Conversation[]) =>
     localStorage.setItem(
       CONVERSATIONS_KEY,
@@ -104,24 +127,30 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     );
   const updateProfile = (update: Partial<UserProfile>) =>
     setUsers((all) => {
-      const exists = all.some((profile) => profile.id === currentUser.id);
-      const next = exists
-        ? all.map((profile) =>
-            profile.id === currentUser.id ? { ...profile, ...update } : profile,
-          )
-        : [...all, { ...currentUser, ...update }];
+      const previous = all.find((profile) => profile.id === localProfile.id);
+      const edited = { ...(previous ?? localProfile), ...update };
       localStorage.setItem(
         PROFILES_KEY,
-        JSON.stringify(
-          next.filter(
-            (profile) => !demoUsers.some((demo) => demo.id === profile.id),
-          ),
-        ),
+        JSON.stringify([...readProfiles().filter((profile) => profile.id !== edited.id), edited]),
       );
-      return next;
+      return previous
+        ? all.map((profile) => profile.id === edited.id ? edited : profile)
+        : [...all, edited];
     });
   const updateSkills = (teaches: TeachableSkill[], learns: LearningSkill[]) =>
     updateProfile({ teaches, learns });
+  const saveProfileText = async (text: Pick<UserProfile, "bio" | "location">) => {
+    if (!uid) throw new Error("Sign in to save your profile.");
+    if (isDemoAuthEnabled) {
+      updateProfile(text);
+      return;
+    }
+    await usersService.saveOwnText(uid, text);
+    await queryClient.cancelQueries({ queryKey: profileKey });
+    queryClient.setQueryData<UserProfile>(profileKey, (profile) =>
+      profile && { ...profile, ...text, profileTextSaved: true },
+    );
+  };
   const createSwap = (input: Parameters<AppStoreValue["createSwap"]>[0]) =>
     setSwaps((all) => {
       const now = new Date().toISOString();
@@ -349,7 +378,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     swaps,
     lessons,
     conversations: allConversations,
-    updateProfile,
+    profileLoading: usesCloudProfile && profileQuery.isPending,
+    profileUnavailable: usesCloudProfile && profileQuery.isError && !savedProfile,
+    reloadProfile: () => { void profileQuery.refetch(); },
+    saveProfileText,
     updateSkills,
     createSwap,
     counterSwap,
